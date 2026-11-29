@@ -7,3 +7,4 @@
 /native/postgres/src/*.obj
 /native/postgres/src/*.obj.import
 /native/postgres/.sconsign.dblite
+/build/
