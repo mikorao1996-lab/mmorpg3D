@@ -259,3 +259,121 @@ the invitation can be shown with an answer button. The rejection reasons are
 `invalid_player`, `invalid_action`, `invalid_target`, `not_leader`,
 `party_full`, `already_in_party`, `no_invite`, `different_zone`,
 `not_in_party`, and `unknown_party`.
+
+## Secure channel (planned for v11)
+
+`character_token` and any future credentials must not travel in cleartext over
+ENet. The planned protocol version `11` introduces an application-layer
+secure channel over the existing ENet transport. This section describes the
+wire contract; the on-disk `PROTOCOL_VERSION` stays `10` until the matching
+code lands.
+
+### New opcodes (planned v11)
+
+- `27`: `KEY_EXCHANGE` — client → server, sent unencrypted.
+- `28`: `KEY_EXCHANGE_RESULT` — server → client, sent unencrypted.
+- `29`: `PASSWORD_CHANGE` — client → server, sent under the secure channel.
+- `30`: `PASSWORD_CHANGE_RESULT` — server → client, sent under the secure channel.
+
+### Channel establishment
+
+```
+C → S  KEY_EXCHANGE           { client_ephemeral_pub: 32 bytes (X25519) }
+S → C  KEY_EXCHANGE_RESULT    { server_ephemeral_pub:        32 bytes,
+                                server_static_pub_fingerprint: 32 bytes,
+                                server_challenge:            32 bytes }
+```
+
+Both sides compute:
+
+```
+shared_secret = X25519(client_eph_pub, server_eph_pub)
+enc_key || mac_key = HKDF-SHA256(
+    ikm  = shared_secret,
+    salt = server_challenge,
+    info = "mmorpg3d v11 channel",
+    L    = 64 bytes
+)
+```
+
+The client compares `server_static_pub_fingerprint` against the pin baked into
+`resources/data/server_identity.json` (SHA-256 of the server's long-term
+public key). A mismatch replies with `HELLO_REJECTED { reason:
+"server_identity_mismatch" }` and abandons the session before any payload is
+sent.
+
+### Per-packet wrapping (Encrypt-then-MAC)
+
+Every packet after `KEY_EXCHANGE_RESULT` is wrapped as:
+
+```
+[ nonce (16) | iv (16) | ct (N·16) | mac (32) ]
+```
+
+Where:
+
+- `nonce` — 16 random bytes per outgoing packet.
+- `iv`    — 16 random bytes, AES-CBC initialization vector.
+- `ct`    — `AES-256-CBC(plain_envelope, iv, enc_key)` (PKCS#7 padding, length multiple of 16).
+- `mac`   — `HMAC-SHA256(mac_key, nonce || iv || ct || seq || opcode)`, 32 bytes.
+
+`plain_envelope` is the same `{protocol: 11, opcode, sequence, payload}`
+dictionary that today's `PacketCodec` builds; the codec simply gains a
+`wrap_secure`/`unwrap_secure` mode alongside the existing `encode`/`decode`.
+
+### Anti-replay
+
+The server keeps a sliding window of the last 64 `sequence` values per
+authenticated session. Any packet with `seq ≤ last_seen - 64` is rejected
+without further processing. The `sequence` counter is already part of the
+envelope; the secure-channel wrapper only needs to increment and check it.
+
+### HELLO under the secure channel
+
+`HELLO` moves onto the secure channel. In addition to the existing fields
+(`protocol`, `name`, `character_id`, `character_token`), v11 adds an optional
+`password`:
+
+| Account state | `password` in HELLO | Server response |
+|---|---|---|
+| No row in `accounts` | `password` (string) | `HELLO_ACCEPTED`; server hashes and stores |
+| `accounts` row present | `password` (string) | server verifies; mismatch → `HELLO_REJECTED { reason: "password_mismatch" }` |
+| Existing record with `password_set = false` (legacy migration) | _omitted_ | `HELLO_ACCEPTED { password_setup_required: true }`; client resends HELLO with `password` |
+
+The password travels as plaintext inside the already-encrypted channel. The
+server stores only the Argon2id or PBKDF2-SHA256 hash; the plaintext leaves
+the client exactly once per HELLO and never leaves the server.
+
+### Credential lifecycle
+
+- `character_token` becomes a **session token**: the server issues a new one
+  on every successful HELLO and invalidates the previous one. The client
+  overwrites `user://character_identity.json` on rotation.
+- Two concurrent sessions for the same character remain rejected with the
+  existing `character_in_use` reason.
+- `OPCODE_PASSWORD_CHANGE { old_password, new_password }` runs under the
+  secure channel; the server verifies the old password before storing the
+  new one. `PASSWORD_CHANGE_RESULT { accepted, reason }` reports the outcome
+  without side effects on a failed verification.
+- Manual revocation: `accounts.revoked_at = NOW()`; the next HELLO responds
+  with `account_revoked`, and the client erases its identity. The progress
+  in `characters` survives.
+
+### Server long-term key
+
+- The private key is loaded from the environment variable
+  `MMORPG3D_SERVER_X25519_PRIVATE_KEY` (32 bytes, hex). On first start without
+  the variable, the server generates a keypair, prints the export command,
+  and continues with the in-memory key until the operator persists it.
+- The client ships with `resources/data/server_identity.json` containing
+  `"server_public_key_fingerprint_sha256"`; the value is the hex SHA-256 of
+  the server's static public key and is checked against
+  `server_static_pub_fingerprint` on every connection.
+
+### Compatibility
+
+Clients and servers speaking `PROTOCOL_VERSION = 10` keep working unchanged.
+A deployment can require v11 by setting `MMORPG3D_REQUIRE_SECURE_CHANNEL=1`
+on the server; legacy clients then fail with `protocol_mismatch` and the
+existing integration tests opt in (or out) per environment without code
+changes to assertions.

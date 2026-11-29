@@ -37,8 +37,7 @@
 
 ### Не завершено
 
-- **PostgreSQL:** CRUD персонажа связан с игровыми сессиями, прогресс переживает disconnect. Login/character-select отложены до выбора защищённого транспорта для учётных данных; пароль нельзя передавать через незашифрованный ENet.
-- **Phase 5 capabilities:** доступны все 5 способностей warrior с server-authoritative cooldown, range, resource cost и heal/damage validation; игрок получает опыт за убийство и прокачивается в пределах уровней 1–10.
+- **Безопасная авторизация:** дизайн протокола v11 (X25519 + HKDF + AES-256-CBC + HMAC-SHA256, env-ключ, пин сервера, пароль, миграция `accounts`, PASSWORD_CHANGE) прорисован до wire-контракта в разделе «Дизайн: полноценный вход с защищённым транспортом» ниже. Код SecureChannel, миграция `0003_accounts.sql`, ветка пароля в `character_session_service.gd` и интеграционный сценарий `auth_loopback.gd` — следующие шаги. Решение «не отправлять пароль через незашифрованный ENet» остаётся в силе до выхода кода.
 - **Phase 6:** login/character-select и законченный игровой UI ещё не реализованы.
 - **Phase 7:** целевой Linux deployment и нагрузка 50 игроков не проверены.
 - В сетевом тестовом harness настроены две in-memory зоны; финальный игровой билд должен содержать одну зону и одну точку-хаб.
@@ -83,11 +82,12 @@
 - Наполнение хаба: 10 мобов (5 слизней на западной площадке, 4 волка на восточной, мини-босс на северной) и три NPC рядом со стартом; точки спавна мобов заданы списком `spawn_positions`, сервер создаёт по инстансу на точку, а тип инстанса выводится из реестра — протокол не менялся (v9).
 - Проверки: unit на генератор ландшафта, unit на раскладку хаба и целостность контента, интеграционный сценарий клиента и интеграционный сценарий хаба двумя клиентами.
 
-### 5. Безопасная авторизация и PostgreSQL-персистентность
+### 5. Безопасная авторизация и PostgreSQL-персистентность — В ПРОЦЕССЕ (дизайн готов)
 
-- Сначала выбрать защищённый транспорт/границу для credential flow; не отправлять пароли через незашифрованный ENet и не хранить их в клиентских конфигурациях или логах.
-- Ввести стабильную character identity и login/character-select; связать repository с сессией через серверную проверку владения.
-- Сохранять и восстанавливать прогресс, инвентарь, экипировку и квесты; добавить тесты reconnect, повторного сохранения и отказа при чужой identity.
+- **Дизайн готов.** Протокол v11 зафиксирован в разделе «Дизайн: полноценный вход с защищённым транспортом» ниже и в `docs/protocol.md` (раздел «Secure channel (planned for v11)»): X25519 + HKDF-SHA256, AES-256-CBC, HMAC-SHA256, эфемерные ключи на подключение, пин сервера в `resources/data/server_identity.json`, долговременный ключ через `MMORPG3D_SERVER_X25519_PRIVATE_KEY`, пароль как Argon2id/PBKDF2-хеш, миграция `accounts`. Пароль и `character_token` через незашифрованный ENet не отправляются.
+- **Следующие задачи кода.** `shared/protocol/secure_channel.gd` (X25519 + HKDF + AES-CBC + HMAC), `server/net/server_listener.gd` (приём KEY_EXCHANGE, выдача KEY_EXCHANGE_RESULT, переход на SecureChannel), `client/scripts/client_net.gd` (зеркально), `server/db/migrations/0003_accounts.sql` + регистрация в `database_migrations.gd`, ветка пароля в `character_session_service.gd`, расширение `character_identity.gd` для пина, юнит-тесты `secure_channel_test.gd` / `password_hash_test.gd` / `protocol_constants_test.gd`, интеграционный сценарий `auth_loopback.gd` с капчером канала.
+- **Связь с persistence.** Character identity уже работает (UUID + SHA-256 дайджест секрета в `characters.character_token_hash`). С добавлением пароля через v11 серверная проверка владения сохраняется: вначале token, затем verify пароля, иначе REJECT.
+- **Восстановление прогресса остаётся без изменений.** Reconnect, повторное сохранение и отказ при чужой identity уже покрыты `persistence_loopback.gd` и должны остаться зелёными на v11.
 
 ### 6. Завершить интерфейс, deployment и проверку нагрузки
 
@@ -125,7 +125,8 @@
 ### Состояние на момент передачи
 
 - Ветка `main`, протокол `10`, схема игровых данных `3` (`SCHEMA_VERSION` в `shared/data/game_data_registry.gd` — общая для всех реестров, поэтому изменение формата требует бампа всех семи файлов сразу).
-- Рабочее дерево чистое, изменения запушены в `origin/main`.
+- Рабочее дерево менялось и снова запушено в `origin/main`: добавлен дизайн-документ протокола v11 (см. «Дизайн: полноценный вход с защищённым транспортом» ниже и «Secure channel (planned for v11)» в `docs/protocol.md`).
+- Реализация SecureChannel и миграция `accounts` — следующая задача; патч готов, коммитить пока нечего.
 - Автоматически проверено: `UNIT_TESTS_OK`, `COMBAT_LOOPBACK_OK`, `CLIENT_UI_LOOPBACK_OK`, `QUEST_LOOPBACK_OK`, `TRADE_LOOPBACK_OK`, `CHAT_LOOPBACK_OK`, `LANDSCAPE_LOOPBACK_OK`, `HUB_CONTENT_LOOPBACK_OK`, `PERSISTENCE_LOOPBACK_OK`.
 - Игра проверена вживую: временный кластер PostgreSQL 18 на `127.0.0.1:55432`, миграции применены, сервер поднялся на `7788`, клиент подключился, снимок экрана снят. Полный цикл (разговор с NPC → убийство моба → сдача квеста → покупка у торговца → сообщение в зоне → приглашение в группу) пройден автоматически двумя клиентами на реальной геометрии хаба сценарием `hub_content_loopback`.
 - Персистентность персонажа закрыта автоматическим сценарием `persistence_loopback`: клиент получает идентичность, делает прогресс, выходит, возвращается с той же идентичностью и получает свой уровень, опыт, золото, инвентарь и квесты обратно; клиент с чужим секретом отклоняется с `identity_mismatch`.
@@ -195,14 +196,151 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\integration\run_integr
 
 Отклонения от исходного плана: кнопка действия в строке предмета осталась (её проверяет `inventory_panel_test.gd`), а нижняя панель добавлена сверху неё — так контракт тестов не ломается, но у игрока появляется единое место действия над выбранным предметом.
 
-### Следующая задача: полноценный вход с защищённым транспортом
+### Дизайн: полноценный вход с защищённым транспортом (протокол v11)
 
-Секрет персонажа — bearer-токен, и он идёт по незашифрованному ENet, поэтому его может прочитать посредник. Идентичность защищает персонажа от другого клиента, но не от перехвата канала.
+Секрет персонажа — bearer-токен, и он идёт по незашифрованному ENet, поэтому его может прочитать посредник. Идентичность защищает персонажа от другого клиента, но не от перехвата канала. Полноценный логин с защищённым транспортом откладывался до момента, когда выбран явный криптографический путь; сейчас этот путь зафиксирован, и форма рукопожатия v11 прорисована до уровня wire-контракта. Сам код SecureChannel, миграция 0003 и интеграционный сценарий — следующие шаги; этот раздел фиксирует дизайн.
 
-1. **Граница credential flow.** Выбрать защищённый транспорт (TLS для ENet либо релизная схема с собственным шифрованием и подписью) и решить, где живут учётные данные: локально в клиенте или на сервере с отдельным хранилищем.
-2. **Пароль и логин.** Добавить пароль или иной credential к рукопожатию, хранить только его дайджест, иметь возможность смены и отзыва. До этого момента `character_token` остаётся временным решением.
-3. **Сессии.** Определить срок жизни секрета, отзыв устройства, восстановление доступа и поведение при двух активных сессиях.
-4. **Миграция.** Старые персонажи без секрета должны получить его при первом входе без потери прогресса.
-5. **Проверки.** Сценарий, который перехватывает канал, и проверка, что подделанный credential не открывает персонажа.
+#### Цель слоя
 
-Критерии приёмки: перехваченный канал не даёт войти в чужого персонажа; секрет можно отозвать без потери персонажа; поведение при двух сессиях определено и покрыто тестом.
+1. **Конфиденциальность.** `character_token`, будущий пароль и весь игровой трафик не читаются посредником.
+2. **Целостность.** Подделанный или модифицированный пакет отклоняется до разбора.
+3. **Анти-репилэй.** Захваченный HELLO (или любой пакет) нельзя проиграть заново в течение разумного окна.
+4. **Идентичность сервера.** Клиент проверяет, что говорит именно с тем сервером, чей публичный ключ зашит в сборку; фишинговый сервер не получает пароль.
+5. **Пароль.** Каждый персонаж получает пароль; хранится только Argon2id-PBKDF2-хеш; возможна смена и отзыв.
+6. **Миграция.** Существующие персонажи без пароля проходят setup-шаг при первом входе без потери прогресса.
+
+#### Принятые решения
+
+- **Транспорт.** Application-layer «секретный канал» поверх существующего `ENetMultiplayerPeer`. DTLS через `ENetConnection` отклонён: в Godot 4.7 нельзя выполнить `dtls_client_setup` после `create_client` ([godot-proposals#10627](https://github.com/godotengine/godot-proposals/issues/10627)), потому что `create_client` сразу внутри себя делает `connect_to_host`. Переход на низкоуровневый `ENetConnection` ломает всю существующую обработку пакетов в `server/net/server_listener.gd` и `client/scripts/client_net.gd` и все 8 интеграционных сценариев; app-layer сохраняет текущий ENet-стек без изменений.
+- **KEX.** X25519 (RFC 7748) на чистом GDScript и HKDF-SHA256. Эфемерные ключи на каждое подключение; PFS достигается без отдельного протокола.
+- **Шифрование.** AES-256-CBC с Encrypt-then-MAC: HMAC-SHA256 от `nonce || iv || ciphertext || seq || opcode`. Оба примитива доступны в `Crypto` Godot 4.7 без внешних зависимостей.
+- **Долговременный ключ сервера.** Переменная окружения `MMORPG3D_SERVER_X25519_PRIVATE_KEY` (32 байта в hex). При первом запуске без переменной сервер генерирует пару и печатает команду для её сохранения. Отпечаток (SHA-256 публичного ключа) зашит в `resources/data/server_identity.json` и коммитится в репозиторий.
+- **Хеш пароля.** Argon2id, если Postgres скомпилирован с pgcrypto; иначе PBKDF2-HMAC-SHA256(600k итераций, 32-байт соль) на стороне GDScript через `Crypto.hmac_digest` в цикле. Алгоритм выбирается константой в `server/db/migrations/0003_accounts.sql`; сервер знает формат по полю `accounts.password_algo`.
+- **Scope текущего шага.** Только дизайн-документ. Код SecureChannel, миграция 0003, парольный путь в `character_session_service.gd` и интеграционный сценарий `auth_loopback.gd` — следующие шаги, и в плане они пойдут отдельной записью «Выполнено:».
+
+#### Handshake v11 (предложенный wire-контракт)
+
+Новые опкоды:
+
+- `OPCODE_KEY_EXCHANGE = 27` — клиент → сервер, идёт открыто.
+- `OPCODE_KEY_EXCHANGE_RESULT = 28` — сервер → клиент, идёт открыто.
+- `OPCODE_PASSWORD_CHANGE = 29` — клиент → сервер, под защищённым каналом.
+- `OPCODE_PASSWORD_CHANGE_RESULT = 30` — сервер → клиент, под защищённым каналом.
+
+Поток установления защищённого канала:
+
+```
+C → S  KEY_EXCHANGE           { client_ephemeral_pub: 32 bytes }
+S → C  KEY_EXCHANGE_RESULT    { server_ephemeral_pub: 32 bytes,
+                                server_static_pub_fingerprint: 32 bytes,
+                                server_challenge: 32 bytes }
+```
+
+Обе стороны вычисляют:
+
+```
+shared_secret = X25519(client_eph_pub, server_eph_pub)
+enc_key || mac_key = HKDF-SHA256(
+    ikm = shared_secret,
+    salt = server_challenge,
+    info = "mmorpg3d v11 channel",
+    L = 64 bytes
+)
+```
+
+Клиент проверяет, что `server_static_pub_fingerprint` совпадает с пином из `resources/data/server_identity.json`; несовпадение → HELLO_REJECTED с reason `server_identity_mismatch` без дальнейшей обработки. Сервер логирует отпечаток и пин для аудита, но не меняет поведение.
+
+#### Per-packet шифрование (Encrypt-then-MAC)
+
+Каждый пакет после KEY_EXCHANGE_RESULT оборачивается:
+
+```
+[ nonce   : 16 random bytes ]
+[ iv      : 16 random bytes (AES-CBC IV) ]
+[ ct      : AES-256-CBC(plain_envelope, iv, enc_key)   # длина кратна 16, pad PKCS#7 ]
+[ mac     : HMAC-SHA256(mac_key, nonce || iv || ct || seq || opcode)  # 32 bytes ]
+```
+
+`plain_envelope` — тот же словарь `{protocol: 11, opcode, sequence, payload}`, что кладёт текущий `PacketCodec`. Старая клиент/серверная обработка опкодов 1–26 остаётся без изменений своих payload'ов; код, который читает envelope после снятия защищённой обёртки, остаётся прежним. `PacketCodec` получает два режима: `encode_plain` (только для KEY_EXCHANGE) и `wrap_secure` / `unwrap_secure` (после).
+
+#### Анти-репилэй
+
+Сервер хранит скользящее окно по 64 последним `sequence` на каждую аутентифицированную сессию и отвергает любой пакет с `seq ≤ last_seen - 64` без обработки. Это отдельный счётчик от HELLO-handshake: HELLO идёт в первом пакете после handshake, и его sequence попадает под то же окно. Сам sequence уже переносится в envelope, так что расширение носит только серверный учёт.
+
+#### Слой учётных данных: таблица `accounts`
+
+Миграция `server/db/migrations/0003_accounts.sql` создаёт:
+
+```sql
+CREATE TABLE accounts (
+  character_id  UUID PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,
+  password_hash TEXT NOT NULL,
+  password_salt TEXT NOT NULL,
+  password_algo TEXT NOT NULL,                  -- 'argon2id' | 'pbkdf2_sha256'
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  rotated_at    TIMESTAMPTZ,
+  revoked_at    TIMESTAMPTZ
+);
+ALTER TABLE characters ADD COLUMN password_set BOOLEAN NOT NULL DEFAULT FALSE;
+```
+
+`accounts.password_hash` хранит готовый Argon2id-PBKDF2-формат (включая параметры) одной строкой; `accounts.password_salt` оставлен на случай совместимости с режимом, где хеш и соль разделены.
+
+#### HELLO v11 под защищённым каналом
+
+HELLO переносится на защищённый канал. Помимо текущих полей (`protocol`, `name`, `character_id`, `character_token`) в payload добавляется:
+
+| Состояние персонажа | Поле в HELLO | Ответ сервера |
+|---|---|---|
+| Запись новая (нет в `accounts`) | `password` (string) | HELLO_ACCEPTED; сервер хеширует и сохраняет |
+| Пароль уже установлен | `password` (string) | сервер верифицирует; неверный → REJECT reason `password_mismatch` |
+| Старая запись (`characters.password_set = false`) | — | HELLO_ACCEPTED с `password_setup_required: true`; клиент повторно шлёт HELLO с `password` |
+
+Пароль летит как plaintext внутри уже защищённого канала; снаружи ничего не видно. Сервер не хранит сам пароль, только хеш.
+
+#### Сессия и ротация секретов
+
+- `character_token` остаётся, но становится **сессионным токеном**: сервер выдаёт новый при каждом успешном HELLO, старый инвалидируется. Клиент перезаписывает `user://character_identity.json` при ротации.
+- Параллельная сессия того же персонажа: текущее `character_in_use` остаётся в силе.
+- Смена пароля: `OPCODE_PASSWORD_CHANGE { old_password, new_password }` под защищённым каналом; ответ `PASSWORD_CHANGE_RESULT { accepted, reason }`. Сервер верифицирует старый пароль и только при совпадении сохраняет новый; иначе — REJECT без побочных эффектов.
+- Отзыв пароля вручную: `accounts.revoked_at = NOW()`; следующий HELLO даёт `account_revoked`, клиент стирает identity и начинает нового персонажа. Прогресс не теряется, потому что записи в `characters` остаются нетронутыми.
+
+#### Где будут изменения кода (план для следующих шагов)
+
+- `shared/protocol/protocol_constants.gd` — `PROTOCOL_VERSION = 11`, четыре новых opcode и обновление `tests/unit/protocol_constants_test.gd`.
+- `shared/protocol/secure_channel.gd` (новый) — обёртка поверх `PacketCodec`: `wrap_secure(plain_envelope, channel_state) → bytes`, `unwrap_secure(packet, channel_state) → plain_envelope`; реализация X25519, HKDF-SHA256, AES-256-CBC, HMAC-SHA256 и счётчика sequence с анти-репилэем. Граница остаётся `MAX_PACKET_SIZE_BYTES = 4096`.
+- `server/net/server_listener.gd` — приём KEY_EXCHANGE, отдача KEY_EXCHANGE_RESULT, переключение на SecureChannel для всех последующих пакетов. Ветка legacy под `MMORPG3D_REQUIRE_SECURE_CHANNEL=1` необязательна, но удобна для интеграционных сценариев, чтобы не ломать уже зелёные 8 тестов.
+- `client/scripts/client_net.gd` — выпустить KEY_EXCHANGE после `create_client`, перейти на SecureChannel, зашить пин сервера из `resources/data/server_identity.json`.
+- `server/db/migrations/0003_accounts.sql` + регистрация в `server/db/database_migrations.gd`.
+- `server/systems/character_session_service.gd` — разветвление по `characters.password_set`: путь setup_required / verify / mismatch.
+- `client/scripts/character_identity.gd` — помимо токена хранить пин сервера; при несовпадении пина — стирать identity и предупреждать пользователя.
+- `resources/data/server_identity.json` (новый) — `{"server_public_key_fingerprint_sha256": "<64 hex>"}`, проверка пина.
+- `server/main/server_bootstrap.gd` — загрузка приватного ключа из env или первичная генерация с печатью команды для сохранения долговременного ключа и его отпечатка.
+
+#### Тесты для следующего шага
+
+Unit (`tests/unit/`):
+
+- `secure_channel_test.gd`: round-trip шифрование, левый ключ → REJECT, повтор sequence → REJECT, битый MAC → REJECT без паники, размер свыше 4096 → REJECT на входе.
+- `password_hash_test.gd`: формат хеша, разный соль → разный хеш, verify правильного/неправильного пароля.
+- `protocol_constants_test.gd`: версия 11 и четыре новых opcode.
+
+Integration (девятый сценарий, `tests/integration/auth_loopback.gd`):
+
+1. Установка пароля и нормальный вход с правильным паролем.
+2. Неверный пароль → `password_mismatch`, прогресс нетронут.
+3. Капчер канала (parallel passive listener на loopback): в потоке нет ни ASCII пароля, ни `character_token` после KEY_EXCHANGE.
+4. Ротация токена после повторного входа: новый `character_token` принимается, старый — нет.
+5. Фейковый пин сервера (клиент собран с другим отпечатком) → REJECT на KEY_EXCHANGE_RESULT.
+6. Два одновременных HELLO с одним `character_id` → второй получает `character_in_use`.
+7. Реплей захваченного HELLO → отказ по sequence-окну.
+8. Старая запись `characters` без `password_set` → путь миграции без потери прогресса.
+
+#### Критерии приёмки слоя
+
+- Перехваченный канал не даёт войти в чужого персонажа; пароль и `character_token` не читаются с провода.
+- Подмена сервера на канале (MITM с собственным ключом) → клиент отказывается на KEY_EXCHANGE_RESULT.
+- Компрометация долговременного ключа не даёт расшифровать прошлые сессии (PFS через эфемерные ключи X25519).
+- Секрет можно отозвать без потери персонажа; двух одновременных сессий одного персонажа быть не может.
+- Существующий персонаж получает пароль setup-шагом, его прогресс, токен и идентичность сохраняются.
+- Все существующие 8 интеграционных сценариев остаются зелёными (c переключением на SecureChannel в setup-фазе или с opt-out через env).
