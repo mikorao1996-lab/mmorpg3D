@@ -5,7 +5,12 @@ const PROTOCOL_VERSION: int = 10
 const SNAPSHOT_CHANNEL: int = 0
 const EVENT_CHANNEL: int = 1
 const ENET_USER_CHANNEL_OFFSET: int = 1
-const MAX_PACKET_SIZE_BYTES: int = 4096
+## The largest packet the codec accepts.
+##
+## A world snapshot carries every entity of the interest area, so the payload
+## grows with the play session: the limit has to leave room for a busy zone
+## instead of dropping the whole snapshot of the player.
+const MAX_PACKET_SIZE_BYTES: int = 65536
 const PACKET_FLAG_RELIABLE: int = 1
 const PACKET_FLAG_UNRELIABLE: int = 0
 const HANDSHAKE_TIMEOUT_SECONDS: float = 10.0

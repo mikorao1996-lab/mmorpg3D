@@ -13,7 +13,10 @@ static func encode(opcode: int, payload: Dictionary = {}, sequence: int = 0) -> 
 	}
 	var packet: PackedByteArray = var_to_bytes(envelope)
 	if packet.size() > ProtocolConstantsType.MAX_PACKET_SIZE_BYTES:
-		push_error("Packet exceeds maximum size")
+		push_error(
+			"Packet exceeds maximum size: %d bytes (opcode %d)"
+			% [packet.size(), opcode]
+		)
 		return PackedByteArray()
 	return packet
 

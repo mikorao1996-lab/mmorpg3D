@@ -9,6 +9,13 @@ extends RefCounted
 
 const QuestSystemType: GDScript = preload("res://server/systems/quest_system.gd")
 
+## The most ground loot one snapshot carries.
+##
+## The drops stay in the zone until they are picked up, so a player who farms
+## in one spot leaves a pile that grows without a bound. The snapshot keeps the
+## nearest drops, so the packet keeps its size whatever happened on the ground.
+const MAX_DROPS_PER_SNAPSHOT: int = 128
+
 
 ## Builds the snapshot for the observer.
 ##
@@ -75,16 +82,23 @@ static func build(
 			npcs[npc_id]["position"],
 		])
 
-	var drop_ids: Array = drops.keys()
-	drop_ids.sort()
-	var drop_states: Array = []
-	for drop_id: int in drop_ids:
+	var visible_drops: Array = []
+	for drop_id: int in drops.keys():
 		var drop: Dictionary = drops[drop_id]
-		if (
-			observer_position.distance_squared_to(drop["position"])
-			> interest_radius_squared
-		):
+		var drop_distance_squared: float = observer_position.distance_squared_to(
+			drop["position"]
+		)
+		if drop_distance_squared > interest_radius_squared:
 			continue
+		visible_drops.append([drop_distance_squared, drop_id])
+	visible_drops.sort_custom(
+		func(left: Array, right: Array) -> bool: return left[0] < right[0]
+	)
+	var drop_states: Array = []
+	var drop_count: int = mini(visible_drops.size(), MAX_DROPS_PER_SNAPSHOT)
+	for index: int in range(drop_count):
+		var drop_id: int = int(visible_drops[index][1])
+		var drop: Dictionary = drops[drop_id]
 		drop_states.append([
 			drop_id,
 			drop["item_id"],
