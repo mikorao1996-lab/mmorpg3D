@@ -54,8 +54,14 @@ godot --path D:\Dev\mmorpg3D
 Both clients connect to `127.0.0.1:7788`. The address and port come from
 `resources/data/simulation.json`; set `MMORPG3D_SERVER_ADDRESS` and
 `MMORPG3D_SERVER_PORT` to join a server on another machine without a rebuild.
-Use **WASD** to move; each client
-shows both players, predicts its own movement, and interpolates server snapshots.
+The character is driven by the mouse: **left click** walks to a point of the
+terrain, talks to an NPC, or picks up the loot; **double click** or **right
+click** an enemy starts the auto attack and the character walks into range by
+itself; **drag** turns the camera and the **wheel** zooms it. **WASD** still
+moves the character relative to the camera and drops the destination of the
+mouse, and **Escape** stops the walk and the attack.
+Each client shows both players, predicts its own movement, and interpolates
+server snapshots.
 The server filters snapshots by the configured `interest_radius` (16 world units
 by default) and always includes the observing player. Close the server with
 `Ctrl+C` when finished. Client player bodies use `CharacterBody3D` as a platform

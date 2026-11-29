@@ -9,6 +9,8 @@ const WorldBuilderType: GDScript = preload("res://client/scripts/world_builder.g
 const UiThemeFactoryType: GDScript = preload("res://client/scripts/ui_theme_factory.gd")
 const EntityViewManagerType: GDScript = preload("res://client/scripts/entity_view_manager.gd")
 const HudControllerType: GDScript = preload("res://client/scripts/hud_controller.gd")
+const EntityVisualEffectsType: GDScript = preload("res://client/scripts/entity_visual_effects.gd")
+const MouseNavigationType: GDScript = preload("res://client/scripts/mouse_navigation.gd")
 
 @onready var status_label: Label = $StatusCanvas/StatusPanel/StatusLabel
 @onready var hint_label: Label = $StatusCanvas/HintLabel
@@ -57,10 +59,47 @@ var _loot_key_down: bool = false
 var _interact_key_down: bool = false
 var _combat_message_time_remaining: float = 0.0
 var _target_blocked: bool = false
+var _selected_mob_id: String = ""
+var _attack_target_id: String = ""
+var _attack_cooldown_remaining: float = 0.0
+var _move_destination: Vector3 = Vector3.ZERO
+var _has_move_destination: bool = false
+var _move_arrival_radius: float = MOVE_ARRIVAL_RADIUS
+var _move_action: String = ""
+var _move_action_id: String = ""
+var _move_marker: MeshInstance3D = null
+var _camera_yaw: float = 0.0
+var _camera_pitch: float = CAMERA_DEFAULT_PITCH
+var _camera_distance: float = CAMERA_DEFAULT_DISTANCE
+var _camera_follow: Vector3 = Vector3.ZERO
+var _camera_follow_ready: bool = false
+var _camera_follow_player_id: int = 0
+var _pointer_button: int = 0
+var _pointer_press_position: Vector2 = Vector2.ZERO
+var _pointer_press_msec: int = 0
+var _pointer_dragged: bool = false
+var _last_click_kind: String = ""
+var _last_click_id: String = ""
+var _last_click_msec: int = 0
 
 const CAMERA_MIN_FOV: float = 35.0
 const CAMERA_MAX_FOV: float = 85.0
 const CAMERA_FOV_STEP: float = 5.0
+const CAMERA_ORBIT_SENSITIVITY: float = 0.006
+const CAMERA_MIN_PITCH: float = 0.18
+const CAMERA_MAX_PITCH: float = 1.15
+const CAMERA_DEFAULT_DISTANCE: float = 14.4
+const CAMERA_DEFAULT_PITCH: float = 0.588
+const CAMERA_FOLLOW_RESPONSE: float = 14.0
+const CAMERA_GROUND_CLEARANCE: float = 1.2
+const ORBIT_DRAG_THRESHOLD_PIXELS: float = 6.0
+const CLICK_MAX_PRESS_MSEC: int = 350
+const DOUBLE_CLICK_MSEC: int = 320
+const MOVE_ARRIVAL_RADIUS: float = 0.45
+const ATTACK_APPROACH_FACTOR: float = 0.85
+const MOVE_MARKER_RADIUS: float = 0.55
+const INTERACTION_APPROACH_FACTOR: float = 0.8
+const AUTO_ATTACK_ABILITY: String = "starter_slash"
 
 
 func _ready() -> void:
@@ -77,6 +116,7 @@ func _ready() -> void:
 	_mob_types_by_instance = GameDataRegistryType.build_mob_instance_types(
 		_game_data_registry["mobs"]
 	)
+	_setup_camera_defaults()
 	_build_landscape()
 	_build_interface()
 
@@ -166,6 +206,15 @@ func _build_interface() -> void:
 	hud.item_use_requested.connect(_on_hud_item_use_requested)
 	hud.quick_action_requested.connect(_on_hud_quick_action_requested)
 
+	# The ring on the ground shows where the character walks to when the
+	# player clicks the world.
+	_move_marker = EntityVisualEffectsType.create_target_ring(
+		MOVE_MARKER_RADIUS,
+		Color(0.46, 0.95, 0.62),
+	)
+	_move_marker.name = "MoveMarker"
+	add_child(_move_marker)
+
 
 ## Collects the positions of the NPCs and the mobs, so that no prop is placed
 ## on top of them.
@@ -194,6 +243,21 @@ func _mob_definition(mob_id: String) -> Dictionary:
 	if _entity_views == null:
 		return {}
 	return _entity_views.call("mob_definition", mob_id)
+
+
+## Places the camera at the angle and the distance of the simulation config.
+##
+## The old camera looked at the character from a fixed offset; the orbit
+## keeps the same point of view until the player turns the camera.
+func _setup_camera_defaults() -> void:
+	var camera_height: float = float(_simulation_config.get("camera_height", 8.0))
+	var camera_distance: float = float(_simulation_config.get("camera_distance", 12.0))
+	_camera_pitch = clampf(
+		atan2(camera_height, maxf(camera_distance, 0.1)),
+		CAMERA_MIN_PITCH,
+		CAMERA_MAX_PITCH,
+	)
+	_camera_distance = maxf(Vector2(camera_distance, camera_height).length(), 1.0)
 
 
 ## Returns the height of the terrain at the given position.
@@ -245,13 +309,11 @@ func _physics_process(delta: float) -> void:
 	var player_is_defeated: bool = (
 		not local_health_state.is_empty() and float(local_health_state["health"]) <= 0.0
 	)
+	_attack_cooldown_remaining = maxf(0.0, _attack_cooldown_remaining - delta)
 	var input_direction: Vector2 = Vector2.ZERO
 	var chat_input_focused: bool = chat_panel.is_input_focused()
 	if not player_is_defeated and not chat_input_focused:
-		input_direction = Vector2(
-			float(Input.is_key_pressed(KEY_D)) - float(Input.is_key_pressed(KEY_A)),
-			float(Input.is_key_pressed(KEY_S)) - float(Input.is_key_pressed(KEY_W)),
-		)
+		input_direction = _resolve_movement_input()
 	var max_input_magnitude: float = float(_simulation_config["max_input_magnitude"])
 	if input_direction.length() > max_input_magnitude:
 		input_direction = input_direction.normalized() * max_input_magnitude
@@ -271,6 +333,10 @@ func _physics_process(delta: float) -> void:
 	if local_view != null:
 		local_view.move_to_simulated_position(_terrain_position(_predicted_position), delta)
 		_predicted_position = local_view.global_position
+		local_view.face_direction(
+			Vector3(input_direction.x, 0.0, input_direction.y),
+			delta,
+		)
 
 	_input_send_accumulator += delta
 	if _input_send_accumulator >= float(_simulation_config["input_send_interval_seconds"]):
@@ -337,21 +403,32 @@ func _unhandled_input(event: InputEvent) -> void:
 		if key_event.keycode == KEY_F11:
 			_toggle_fullscreen()
 		return
+	if event is InputEventMouseMotion:
+		_handle_pointer_motion(event)
+		return
 	if not (event is InputEventMouseButton):
 		return
 	var mouse_event: InputEventMouseButton = event
-	if not mouse_event.pressed:
-		return
 	if mouse_event.button_index == MOUSE_BUTTON_WHEEL_UP:
-		_zoom_camera(-CAMERA_FOV_STEP, mouse_event.position)
+		if mouse_event.pressed:
+			_zoom_camera(-CAMERA_FOV_STEP, mouse_event.position)
 		return
 	if mouse_event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-		_zoom_camera(CAMERA_FOV_STEP, mouse_event.position)
+		if mouse_event.pressed:
+			_zoom_camera(CAMERA_FOV_STEP, mouse_event.position)
 		return
-	if mouse_event.button_index == MOUSE_BUTTON_LEFT:
-		if _is_position_over_interface(mouse_event.position):
-			return
-		chat_panel.release_input_focus()
+	if (
+		mouse_event.button_index != MOUSE_BUTTON_LEFT
+		and mouse_event.button_index != MOUSE_BUTTON_RIGHT
+	):
+		return
+	if _is_position_over_interface(mouse_event.position):
+		return
+	if not mouse_event.pressed:
+		_release_pointer(mouse_event)
+		return
+	chat_panel.release_input_focus()
+	_press_pointer(mouse_event)
 
 
 ## Reports whether the pointer is over a part of the interface.
@@ -406,6 +483,7 @@ func _handle_escape() -> void:
 	if npc_dialog_panel.visible:
 		npc_dialog_panel.hide_panel()
 		return
+	_cancel_navigation()
 	_target_blocked = true
 	_update_target()
 
@@ -432,18 +510,9 @@ func _process(_delta: float) -> void:
 			status_label.text = ""
 	if _entity_views != null:
 		_entity_views.call("update_target_position")
-	var local_view: PlayerBodyAdapter = _player_views.get(_local_player_id)
-	if local_view != null:
-		camera.global_position = local_view.global_position + Vector3(
-			0.0,
-			float(_simulation_config["camera_height"]),
-			float(_simulation_config["camera_distance"]),
-		)
-		camera.look_at(
-			local_view.global_position
-			+ Vector3(0.0, float(_simulation_config["camera_look_height"]), 0.0),
-			Vector3.UP,
-		)
+	_update_camera(_delta)
+	_update_move_marker()
+	_update_pointer_hover()
 
 
 func _on_hello_accepted(protocol: int, player_id: int) -> void:
@@ -756,18 +825,7 @@ func _update_target() -> void:
 		_entity_views.call("set_target", "", null, 0.0, 0.0)
 		_update_entity_nameplates()
 		return
-	var target_mob_id: String = ""
-	var nearest_distance_squared: float = INF
-	for mob_id: String in _mob_states:
-		if float(_mob_states[mob_id]["health"]) <= 0.0:
-			continue
-		var mob_position: Vector3 = _mob_states[mob_id]["position"]
-		var distance_squared: float = local_view.global_position.distance_squared_to(
-			mob_position
-		)
-		if distance_squared < nearest_distance_squared:
-			nearest_distance_squared = distance_squared
-			target_mob_id = mob_id
+	var target_mob_id: String = _preferred_target_mob_id(local_view)
 	if _target_blocked:
 		# The player dropped the target with the escape key, so nothing is
 		# chosen until the character moves or fights again.
@@ -1122,21 +1180,544 @@ func _request_attack(ability_id: String) -> void:
 	var local_view: PlayerBodyAdapter = _player_views.get(_local_player_id)
 	if local_view == null or _mob_states.is_empty():
 		return
-	var target_mob_id: String = ""
-	var nearest_distance_squared: float = INF
-	for mob_id: String in _mob_states:
-		if float(_mob_states[mob_id]["health"]) <= 0.0:
-			continue
-		var mob_position: Vector3 = _mob_states[mob_id]["position"]
-		var distance_squared: float = local_view.global_position.distance_squared_to(mob_position)
-		if distance_squared < nearest_distance_squared:
-			nearest_distance_squared = distance_squared
-			target_mob_id = mob_id
+	var target_mob_id: String = _preferred_target_mob_id(local_view)
 	if target_mob_id.is_empty():
 		return
 	var error: Error = _client_net.request_ability_cast(ability_id, target_mob_id)
 	if error != OK:
 		push_warning("Could not send ability cast: %s" % error)
+
+
+## Reports whether an enemy is alive and known to the client.
+func _is_mob_targetable(mob_id: String) -> bool:
+	if mob_id.is_empty():
+		return false
+	var mob_state: Dictionary = _mob_states.get(mob_id, {})
+	if mob_state.is_empty():
+		return false
+	return float(mob_state.get("health", 0.0)) > 0.0
+
+
+## Chooses the enemy the interface shows as the target.
+##
+## The enemy of the auto attack wins, then the enemy that the player chose
+## with a click, and only then the nearest living enemy of the zone.
+func _preferred_target_mob_id(local_view: PlayerBodyAdapter) -> String:
+	if _is_mob_targetable(_attack_target_id):
+		return _attack_target_id
+	if _is_mob_targetable(_selected_mob_id):
+		return _selected_mob_id
+	var nearest_mob_id: String = ""
+	var nearest_distance_squared: float = INF
+	for mob_id: String in _mob_states:
+		if not _is_mob_targetable(mob_id):
+			continue
+		var distance_squared: float = local_view.global_position.distance_squared_to(
+			_mob_states[mob_id]["position"]
+		)
+		if distance_squared < nearest_distance_squared:
+			nearest_distance_squared = distance_squared
+			nearest_mob_id = mob_id
+	return nearest_mob_id
+
+
+## Returns the distance between two positions along the ground.
+func _horizontal_distance(from: Vector3, to: Vector3) -> float:
+	return Vector2(from.x - to.x, from.z - to.z).length()
+
+
+## Returns the movement direction of the frame.
+##
+## The keys win over the pointer, so the player always keeps the direct control
+## of the character: pressing a movement key drops the destination and the auto
+## attack of the mouse.
+func _resolve_movement_input() -> Vector2:
+	var keyboard_direction: Vector2 = Vector2(
+		float(Input.is_key_pressed(KEY_D)) - float(Input.is_key_pressed(KEY_A)),
+		float(Input.is_key_pressed(KEY_S)) - float(Input.is_key_pressed(KEY_W)),
+	)
+	if keyboard_direction.length_squared() > 0.0:
+		_cancel_navigation()
+		_target_blocked = false
+		return _camera_relative_direction(keyboard_direction)
+	return _advance_navigation()
+
+
+## Turns the input of the keys into a direction of the world.
+##
+## The keys follow the camera, so the character walks away from the view when
+## the player holds the forward key, whatever the angle of the camera is.
+func _camera_relative_direction(input_direction: Vector2) -> Vector2:
+	var forward: Vector3 = Vector3(-sin(_camera_yaw), 0.0, -cos(_camera_yaw))
+	var right: Vector3 = Vector3(cos(_camera_yaw), 0.0, -sin(_camera_yaw))
+	var world_direction: Vector3 = right * input_direction.x - forward * input_direction.y
+	return Vector2(world_direction.x, world_direction.z)
+
+
+## Walks to the destination of the player and keeps the auto attack running.
+func _advance_navigation() -> Vector2:
+	var local_view: PlayerBodyAdapter = _player_views.get(_local_player_id)
+	if local_view == null:
+		return Vector2.ZERO
+	if not _attack_target_id.is_empty():
+		var attack_state: Dictionary = _advance_auto_attack(local_view)
+		if bool(attack_state.get("handled", false)):
+			return attack_state.get("direction", Vector2.ZERO)
+	if not _has_move_destination:
+		return Vector2.ZERO
+	if _horizontal_distance(local_view.global_position, _move_destination) <= _move_arrival_radius:
+		_finish_navigation()
+		return Vector2.ZERO
+	return MouseNavigationType.steering_direction(
+		local_view.global_position,
+		_move_destination,
+	)
+
+
+## Approaches the enemy of the auto attack and strikes it in range.
+##
+## A distant enemy costs a walk, not a refused cast: the character first goes
+## into the range of the ability and only then the client sends the strike.
+func _advance_auto_attack(local_view: PlayerBodyAdapter) -> Dictionary:
+	if not _is_mob_targetable(_attack_target_id):
+		_stop_auto_attack()
+		return {"handled": true, "direction": Vector2.ZERO}
+	var mob_position: Vector3 = _terrain_position(_mob_states[_attack_target_id]["position"])
+	var reach: float = _attack_reach()
+	if _horizontal_distance(local_view.global_position, mob_position) <= reach:
+		_has_move_destination = false
+		_update_move_marker()
+		if _attack_cooldown_remaining <= 0.0:
+			_cast_auto_attack()
+		return {"handled": true, "direction": Vector2.ZERO}
+	_move_destination = MouseNavigationType.clamp_to_bounds(
+		mob_position,
+		float(_simulation_config["world_half_extent"]),
+	)
+	_move_arrival_radius = reach
+	_has_move_destination = true
+	return {"handled": false, "direction": Vector2.ZERO}
+
+
+## Returns the distance at which the character strikes without walking closer.
+func _attack_reach() -> float:
+	var ability: Dictionary = _game_data_registry["abilities"].get(AUTO_ATTACK_ABILITY, {})
+	return maxf(float(ability.get("range", 2.5)) * ATTACK_APPROACH_FACTOR, 0.9)
+
+
+## Sends the basic attack to the enemy of the auto attack.
+func _cast_auto_attack() -> void:
+	var ability: Dictionary = _game_data_registry["abilities"].get(AUTO_ATTACK_ABILITY, {})
+	_attack_cooldown_remaining = maxf(float(ability.get("cooldown_seconds", 1.2)), 0.35)
+	if hud != null:
+		hud.start_cooldown(AUTO_ATTACK_ABILITY)
+	var error: Error = _client_net.request_ability_cast(AUTO_ATTACK_ABILITY, _attack_target_id)
+	if error != OK:
+		push_warning("Could not send the auto attack: %s" % error)
+
+
+## Starts the auto attack against an enemy.
+func _begin_auto_attack(mob_id: String) -> void:
+	if not _is_mob_targetable(mob_id):
+		return
+	_attack_target_id = mob_id
+	_selected_mob_id = mob_id
+	_attack_cooldown_remaining = 0.0
+	_target_blocked = false
+	_move_action = ""
+	_move_action_id = ""
+	_update_target()
+
+
+## Stops the auto attack and the walk towards the enemy.
+func _stop_auto_attack() -> void:
+	_attack_target_id = ""
+	_has_move_destination = false
+	_update_move_marker()
+
+
+## Chooses the enemy the player clicked.
+func _select_target(mob_id: String) -> void:
+	if not _is_mob_targetable(mob_id):
+		return
+	_selected_mob_id = mob_id
+	_target_blocked = false
+	_update_target()
+
+
+## Drops the destination and the auto attack.
+func _cancel_navigation() -> void:
+	_has_move_destination = false
+	_move_action = ""
+	_move_action_id = ""
+	_attack_target_id = ""
+	_update_move_marker()
+
+
+## Walks the character to a point of the terrain.
+func _walk_to(point: Vector3) -> void:
+	_move_destination = MouseNavigationType.clamp_to_bounds(
+		point,
+		float(_simulation_config["world_half_extent"]),
+	)
+	_move_action = ""
+	_move_action_id = ""
+	_move_arrival_radius = MOVE_ARRIVAL_RADIUS
+	_has_move_destination = true
+	_attack_target_id = ""
+	_update_move_marker()
+
+
+## Walks to an entity and uses it when the character is close enough.
+func _travel_to_entity(
+	action: String,
+	entity_id: String,
+	position: Vector3,
+	reach: float,
+) -> void:
+	var local_view: PlayerBodyAdapter = _player_views.get(_local_player_id)
+	_move_action = action
+	_move_action_id = entity_id
+	_move_arrival_radius = maxf(reach, MOVE_ARRIVAL_RADIUS)
+	_attack_target_id = ""
+	if (
+		local_view != null
+		and _horizontal_distance(local_view.global_position, position) <= _move_arrival_radius
+	):
+		_finish_navigation()
+		return
+	_move_destination = MouseNavigationType.clamp_to_bounds(
+		position,
+		float(_simulation_config["world_half_extent"]),
+	)
+	_has_move_destination = true
+	_update_move_marker()
+
+
+## Uses the entity the character walked to.
+func _finish_navigation() -> void:
+	var action: String = _move_action
+	var action_id: String = _move_action_id
+	_has_move_destination = false
+	_move_action = ""
+	_move_action_id = ""
+	_update_move_marker()
+	if action.is_empty():
+		return
+	match action:
+		"talk":
+			var talk_error: Error = _client_net.request_npc_interact(action_id, "talk")
+			if talk_error != OK:
+				push_warning("Could not request NPC interaction: %s" % talk_error)
+		"loot":
+			var drop_id: int = int(action_id)
+			if drop_id == 0:
+				return
+			var loot_error: Error = _client_net.request_loot_pickup(drop_id)
+			if loot_error != OK:
+				push_warning("Could not request loot pickup: %s" % loot_error)
+
+
+## Shows the ring of the destination on the ground.
+func _update_move_marker() -> void:
+	if _move_marker == null:
+		return
+	_move_marker.visible = _has_move_destination
+	if not _has_move_destination:
+		return
+	_move_marker.global_position = Vector3(
+		_move_destination.x,
+		_ground_height(_move_destination.x, _move_destination.z) + 0.06,
+		_move_destination.z,
+	)
+
+
+## Remembers where the player pressed a button of the mouse.
+func _press_pointer(event: InputEventMouseButton) -> void:
+	_pointer_button = event.button_index
+	_pointer_press_position = event.position
+	_pointer_press_msec = Time.get_ticks_msec()
+	_pointer_dragged = false
+
+
+## Turns the drag of the mouse into a turn of the camera.
+func _handle_pointer_motion(event: InputEventMouseMotion) -> void:
+	if _pointer_button == 0:
+		return
+	if not _pointer_dragged:
+		if event.position.distance_to(_pointer_press_position) < ORBIT_DRAG_THRESHOLD_PIXELS:
+			return
+		_pointer_dragged = true
+	_camera_yaw = wrapf(_camera_yaw - event.relative.x * CAMERA_ORBIT_SENSITIVITY, -PI, PI)
+	_camera_pitch = clampf(
+		_camera_pitch - event.relative.y * CAMERA_ORBIT_SENSITIVITY,
+		CAMERA_MIN_PITCH,
+		CAMERA_MAX_PITCH,
+	)
+
+
+## Uses the click when the player did not drag the camera.
+func _release_pointer(event: InputEventMouseButton) -> void:
+	var button: int = _pointer_button
+	var dragged: bool = _pointer_dragged
+	_pointer_button = 0
+	_pointer_dragged = false
+	if dragged or button == 0 or button != event.button_index:
+		return
+	if Time.get_ticks_msec() - _pointer_press_msec > CLICK_MAX_PRESS_MSEC:
+		return
+	_handle_world_click(event.position, button)
+
+
+## Uses a click of the player on the world.
+##
+## A click of the left button walks the character, talks to an NPC, or picks up
+## the loot. A click of the right button, or a double click, starts the auto
+## attack of an enemy; the character walks into the range of the ability first.
+func _handle_world_click(position: Vector2, button: int) -> void:
+	var pick: Dictionary = _pick_at(position)
+	if pick.is_empty():
+		return
+	var kind: String = str(pick.get("kind", ""))
+	var picked_id: String = str(pick.get("id", ""))
+	var double_click: bool = _register_click(kind, picked_id)
+	match kind:
+		"mob":
+			_select_target(picked_id)
+			if button == MOUSE_BUTTON_RIGHT or double_click:
+				_begin_auto_attack(picked_id)
+		"npc":
+			_travel_to_entity(
+				"talk",
+				picked_id,
+				_npc_world_position(picked_id),
+				_npc_interaction_reach(picked_id),
+			)
+		"drop":
+			_travel_to_entity(
+				"loot",
+				picked_id,
+				_drop_world_position(int(picked_id)),
+				_loot_pickup_reach(),
+			)
+		"player":
+			if button == MOUSE_BUTTON_RIGHT and int(picked_id) != _local_player_id:
+				_on_party_invite_requested(int(picked_id))
+		"ground":
+			if button == MOUSE_BUTTON_LEFT:
+				_walk_to(pick.get("point", Vector3.ZERO))
+
+
+## Reports whether the click repeats the previous one on the same entity.
+func _register_click(kind: String, picked_id: String) -> bool:
+	var now: int = Time.get_ticks_msec()
+	var repeated: bool = (
+		kind == _last_click_kind
+		and picked_id == _last_click_id
+		and now - _last_click_msec <= DOUBLE_CLICK_MSEC
+	)
+	_last_click_kind = kind
+	_last_click_id = picked_id
+	_last_click_msec = now
+	return repeated
+
+
+## Returns the entity or the point of the terrain under the pointer.
+func _pick_at(position: Vector2) -> Dictionary:
+	if _entity_views == null:
+		return {}
+	var origin: Vector3 = camera.project_ray_origin(position)
+	var direction: Vector3 = camera.project_ray_normal(position)
+	var entity_hit: Dictionary = MouseNavigationType.pick_entity(
+		origin,
+		direction,
+		_pick_candidates(),
+	)
+	var ground_hit: Dictionary = MouseNavigationType.ray_ground_point(
+		origin,
+		direction,
+		Callable(self, "_ground_height"),
+	)
+	var ground_distance: float = INF
+	if bool(ground_hit.get("hit", false)):
+		ground_distance = origin.distance_to(ground_hit["point"])
+	if not entity_hit.is_empty() and float(entity_hit["distance"]) <= ground_distance:
+		return entity_hit
+	if bool(ground_hit.get("hit", false)):
+		return {
+			"kind": "ground",
+			"id": "",
+			"point": ground_hit["point"],
+			"distance": ground_distance,
+		}
+	return {}
+
+
+## Builds the spheres of the entities that the pointer can hit.
+##
+## The views carry no collision body, so the client aims with the same numbers
+## that the server uses for the ranges instead of asking the physics engine.
+func _pick_candidates() -> Array:
+	var candidates: Array = []
+	var body_radius: float = float(_simulation_config["player_visual_radius"])
+	var body_height: float = float(_simulation_config["player_visual_height"])
+	for peer_id: int in _player_views:
+		if peer_id == _local_player_id:
+			continue
+		candidates.append(_pick_candidate(
+			"player",
+			str(peer_id),
+			_player_views[peer_id],
+			body_radius,
+			body_height,
+		))
+	for mob_id: String in _mob_states:
+		if not _is_mob_targetable(mob_id):
+			continue
+		var mob_view: Node3D = _mob_views.get(mob_id)
+		if mob_view == null:
+			continue
+		var mob_definition: Dictionary = _mob_definition(mob_id)
+		candidates.append(_pick_candidate(
+			"mob",
+			mob_id,
+			mob_view,
+			float(mob_definition.get("visual_radius", 0.5)),
+			float(mob_definition.get("visual_height", 1.0)),
+		))
+	for npc_id: String in _npc_views:
+		candidates.append(_pick_candidate(
+			"npc",
+			npc_id,
+			_npc_views[npc_id],
+			body_radius,
+			body_height,
+		))
+	var loot_radius: float = float(_simulation_config["loot_visual_radius"])
+	for drop_id: int in _drop_views:
+		candidates.append(_pick_candidate(
+			"drop",
+			str(drop_id),
+			_drop_views[drop_id],
+			loot_radius,
+			loot_radius * 2.0,
+		))
+	return candidates
+
+
+## Builds the sphere of one entity, so the pointer can hit it.
+func _pick_candidate(
+	kind: String,
+	entity_id: String,
+	view: Node3D,
+	radius: float,
+	height: float,
+) -> Dictionary:
+	return {
+		"kind": kind,
+		"id": entity_id,
+		"view": view,
+		"center": view.global_position + Vector3(0.0, maxf(height, 0.5) * 0.5, 0.0),
+		"radius": maxf(radius * 1.6, 0.6),
+	}
+
+
+## Returns the position of an NPC in the world.
+func _npc_world_position(npc_id: String) -> Vector3:
+	var npc_view: Node3D = _npc_views.get(npc_id)
+	if npc_view == null:
+		return Vector3.ZERO
+	return npc_view.global_position
+
+
+## Returns the distance at which the character talks to an NPC.
+func _npc_interaction_reach(npc_id: String) -> float:
+	var npc_definition: Dictionary = _game_data_registry["npcs"].get(npc_id, {})
+	return maxf(
+		float(npc_definition.get("interaction_range", 3.0)) * INTERACTION_APPROACH_FACTOR,
+		1.0,
+	)
+
+
+## Returns the position of a drop in the world.
+func _drop_world_position(drop_id: int) -> Vector3:
+	var drop_view: Node3D = _drop_views.get(drop_id)
+	if drop_view == null:
+		return Vector3.ZERO
+	return drop_view.global_position
+
+
+## Returns the distance at which the character picks up the loot.
+func _loot_pickup_reach() -> float:
+	return maxf(
+		float(_simulation_config["loot_pickup_range"]) * INTERACTION_APPROACH_FACTOR,
+		0.8,
+	)
+
+
+## Keeps the camera behind the character at the angle of the player.
+func _update_camera(delta: float) -> void:
+	var local_view: PlayerBodyAdapter = _player_views.get(_local_player_id)
+	if local_view == null:
+		return
+	if _camera_follow_player_id != _local_player_id:
+		_camera_follow_player_id = _local_player_id
+		_camera_follow_ready = false
+	var focus: Vector3 = _terrain_position(local_view.global_position)
+	var offset: Vector3 = Vector3(
+		sin(_camera_yaw) * cos(_camera_pitch),
+		sin(_camera_pitch),
+		cos(_camera_yaw) * cos(_camera_pitch),
+	) * _camera_distance
+	var desired: Vector3 = focus + offset
+	desired.y = maxf(
+		desired.y,
+		_ground_height(desired.x, desired.z) + CAMERA_GROUND_CLEARANCE,
+	)
+	if _camera_follow_ready:
+		_camera_follow = _camera_follow.lerp(
+			desired,
+			clampf(delta * CAMERA_FOLLOW_RESPONSE, 0.0, 1.0),
+		)
+	else:
+		_camera_follow = desired
+		_camera_follow_ready = true
+	camera.global_position = _camera_follow
+	camera.look_at(
+		focus + Vector3(0.0, float(_simulation_config["camera_look_height"]), 0.0),
+		Vector3.UP,
+	)
+
+
+## Highlights the entity under the pointer and shows the cursor of the action.
+func _update_pointer_hover() -> void:
+	if _entity_views == null or DisplayServer.get_name() == "headless":
+		return
+	if _pointer_button != 0:
+		return
+	if _is_pointer_over_interface() or chat_panel.is_input_focused():
+		_entity_views.call("set_hover", null, 0.0)
+		Input.set_default_cursor_shape(Input.CURSOR_ARROW)
+		return
+	var pick: Dictionary = _pick_at(get_viewport().get_mouse_position())
+	var hovered_kind: String = str(pick.get("kind", ""))
+	var candidate: Dictionary = pick.get("candidate", {})
+	_entity_views.call(
+		"set_hover",
+		candidate.get("view"),
+		float(candidate.get("radius", 0.0)),
+	)
+	Input.set_default_cursor_shape(_cursor_shape(hovered_kind))
+
+
+## Returns the cursor of the action that a kind of entity offers.
+func _cursor_shape(kind: String) -> int:
+	match kind:
+		"mob":
+			return Input.CURSOR_CROSS
+		"npc", "drop", "player":
+			return Input.CURSOR_POINTING_HAND
+	return Input.CURSOR_ARROW
 
 
 func _set_player_color(player_id: int, color: Color) -> void:

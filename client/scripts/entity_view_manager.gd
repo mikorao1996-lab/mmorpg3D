@@ -34,6 +34,8 @@ var _root: Node3D = null
 var _config: Dictionary = {}
 var _registry: Dictionary = {}
 var _target_ring: MeshInstance3D = null
+var _hover_ring: MeshInstance3D = null
+var _hover_view: Node3D = null
 var _target_view: Node3D = null
 var _previous_health: Dictionary = {}
 var _player_names: Dictionary = {}
@@ -51,6 +53,12 @@ func setup(root: Node3D, config: Dictionary, registry: Dictionary) -> void:
 		return
 	_target_ring = EntityVisualEffectsType.create_target_ring(1.0, Color(1.0, 1.0, 1.0))
 	_root.add_child(_target_ring)
+	_hover_ring = EntityVisualEffectsType.create_target_ring(
+		0.8,
+		Color(1.0, 0.95, 0.72),
+	)
+	_hover_ring.name = "HoverRing"
+	_root.add_child(_hover_ring)
 
 
 ## Returns the definition of a mob.
@@ -86,6 +94,7 @@ func ensure_player_view(peer_id: int) -> void:
 	collision_shape.shape = capsule_shape
 	collision_shape.position.y = capsule_shape.height / 2.0
 	player_view.add_child(collision_shape)
+	player_view.build_facing_marker(capsule.radius, capsule.height)
 	player_view.build_nameplate(capsule.height + 0.45)
 	_root.add_child(player_view)
 	player_views[peer_id] = player_view
@@ -505,9 +514,39 @@ func set_target(kind: String, view: Node3D, radius: float, ground_height: float)
 		torus.outer_radius = maxf(radius, 0.08)
 
 
+## Marks the entity under the pointer.
+##
+## The softer ring tells the player which entity a click would use, so the
+## ring of the target keeps its strong color. The mark of the target wins
+## when both rings would sit on the same entity.
+func set_hover(view: Node3D, radius: float) -> void:
+	if _hover_ring == null:
+		return
+	_hover_view = view
+	if view == null:
+		_hover_ring.visible = false
+		return
+	_hover_ring.visible = view != _target_view
+	var torus: TorusMesh = _hover_ring.mesh as TorusMesh
+	if torus != null:
+		var ring_radius: float = maxf(radius, 0.1)
+		torus.inner_radius = maxf(ring_radius * 0.86, 0.05)
+		torus.outer_radius = maxf(ring_radius, 0.08)
+
+
 ## Moves the ring of the target onto the entity.
 func update_target_position() -> void:
-	if _target_ring == null or _target_view == null:
+	if _target_ring == null:
+		return
+	if _hover_ring != null:
+		_hover_ring.visible = _hover_view != null and _hover_view != _target_view
+		if _hover_view != null:
+			_hover_ring.global_position = Vector3(
+				_hover_view.global_position.x,
+				_hover_view.global_position.y + EntityVisualEffectsType.RING_HEIGHT,
+				_hover_view.global_position.z,
+			)
+	if _target_view == null:
 		return
 	_target_ring.global_position = Vector3(
 		_target_view.global_position.x,

@@ -9,8 +9,10 @@ extends CharacterBody3D
 const BAR_WIDTH: float = 1.2
 const BAR_HEIGHT: float = 0.14
 const BAR_SPACING: float = 0.22
+const TURN_RESPONSE: float = 12.0
 
 var _nameplate: Node3D = null
+var _facing_marker: MeshInstance3D = null
 var _level_label: Label3D = null
 var _health_fill: MeshInstance3D = null
 var _resource_fill: MeshInstance3D = null
@@ -29,6 +31,45 @@ func move_to_simulated_position(target_position: Vector3, delta: float) -> void:
 func set_simulated_position(target_position: Vector3) -> void:
 	global_position = target_position
 	velocity = Vector3.ZERO
+
+
+## Builds the cone that shows which way the character looks.
+##
+## The camera looks at the character from above and behind, so the cone is
+## the only thing that tells the player where the character faces.
+func build_facing_marker(body_radius: float, body_height: float) -> void:
+	if _facing_marker != null:
+		return
+	var cone: CylinderMesh = CylinderMesh.new()
+	cone.top_radius = 0.0
+	cone.bottom_radius = 0.1
+	cone.height = 0.3
+	var material: StandardMaterial3D = StandardMaterial3D.new()
+	material.albedo_color = Color(0.95, 0.95, 0.85)
+	material.emission_enabled = true
+	material.emission = Color(0.55, 0.7, 0.85)
+	var marker: MeshInstance3D = MeshInstance3D.new()
+	marker.name = "Facing"
+	marker.mesh = cone
+	marker.material_override = material
+	marker.position = Vector3(0.0, body_height * 0.62, body_radius * 0.9)
+	marker.rotation_degrees = Vector3(90.0, 0.0, 0.0)
+	add_child(marker)
+	_facing_marker = marker
+
+
+## Turns the character towards a direction of the world.
+func face_direction(direction: Vector3, delta: float) -> void:
+	if delta <= 0.0:
+		return
+	var horizontal: Vector3 = Vector3(direction.x, 0.0, direction.z)
+	if horizontal.length_squared() <= 0.0001:
+		return
+	rotation.y = lerp_angle(
+		rotation.y,
+		atan2(horizontal.x, horizontal.z),
+		clampf(delta * TURN_RESPONSE, 0.0, 1.0),
+	)
 
 
 ## Builds the nameplate above the character.

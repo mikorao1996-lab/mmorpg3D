@@ -19,8 +19,11 @@ var panel_showed_inventory: bool = false
 var use_request_rejected: bool = false
 var input_stage: int = 0
 var camera_fov_before: float = 0.0
+var mouse_stage_time: float = 0.0
 
 const TEST_PORT: int = 7791
+const DUMMY_MOB_ID: String = "test_dummy"
+const DUMMY_INSTANCE_ID: String = "test_dummy"
 
 
 func _ready() -> void:
@@ -33,6 +36,17 @@ func _ready() -> void:
 	if simulation_config.is_empty() or game_data_registry.is_empty():
 		get_tree().quit(1)
 		return
+	# A second mob stands in front of the spawn point and never dies, so the
+	# click of the test has a stable enemy to aim at.
+	var dummy_mob: Dictionary = game_data_registry["mobs"]["training_slime"].duplicate(true)
+	dummy_mob["id"] = DUMMY_MOB_ID
+	dummy_mob["name_key"] = "mob_training_slime"
+	dummy_mob["health"] = 500.0
+	dummy_mob["aggro_range"] = 0.0
+	dummy_mob["spawn_positions"] = [[0.0, 0.0, -4.0]]
+	dummy_mob["loot_item_ids"] = []
+	dummy_mob["loot_chances"] = []
+	game_data_registry["mobs"][DUMMY_MOB_ID] = dummy_mob
 	game_data_registry["mobs"]["training_slime"]["health"] = 1.0
 	game_data_registry["mobs"]["training_slime"]["aggro_range"] = 0.0
 	# The slime is placed next to the spawn point, so the cast is in range.
@@ -61,6 +75,19 @@ func _ready() -> void:
 	client_scene = load("res://client/scenes/main.tscn").instantiate()
 	OS.set_environment("MMORPG3D_SERVER_PORT", str(TEST_PORT))
 	add_child(client_scene)
+	# The client loads its own copy of the registries; the test hands it the
+	# same data as the server, so the extra enemy is known on both sides.
+	var registry_type: GDScript = load("res://shared/data/game_data_registry.gd")
+	client_scene.set("_game_data_registry", game_data_registry)
+	client_scene.set(
+		"_mob_types_by_instance",
+		registry_type.build_mob_instance_types(game_data_registry["mobs"]),
+	)
+	var entity_views: RefCounted = client_scene.get("_entity_views")
+	entity_views.set(
+		"mob_types_by_instance",
+		registry_type.build_mob_instance_types(game_data_registry["mobs"]),
+	)
 	panel = client_scene.get_node("InventoryCanvas/InventoryPanel")
 	status_label = client_scene.get_node("StatusCanvas/StatusPanel/StatusLabel")
 
@@ -85,11 +112,13 @@ func _process(delta: float) -> void:
 
 	if loot_granted and input_stage > 0 and input_stage < 4:
 		_check_input_separation()
+	elif loot_granted and input_stage >= 4 and input_stage < 9:
+		_check_mouse_controls()
 
 	if (
 		panel_showed_inventory
 		and use_request_rejected
-		and input_stage >= 4
+		and input_stage >= 9
 	):
 		print("CLIENT_UI_LOOPBACK_OK")
 		get_tree().quit(0)
@@ -198,6 +227,96 @@ func _check_input_separation() -> void:
 				get_tree().quit(1)
 				return
 			input_stage = 4
+
+
+## Checks the mouse controls: walk, cancel, and attack on a double click.
+##
+## The click on the ground must start the walk and the escape key must stop
+## it. A double click on an enemy must choose it, walk the character into the
+## range of the ability, and keep the auto attack on the same enemy.
+func _check_mouse_controls() -> void:
+	var client_camera: Camera3D = client_scene.get_node("Camera3D")
+	var mob_views: Dictionary = client_scene.get("_mob_views")
+	match input_stage:
+		4:
+			_push_click(Vector2(200.0, 200.0), true)
+			_push_click(Vector2(200.0, 200.0), false)
+			input_stage = 5
+		5:
+			if not bool(client_scene.get("_has_move_destination")):
+				push_error("The click on the ground did not start the walk")
+				get_tree().quit(1)
+				return
+			_push_key(KEY_ESCAPE)
+			input_stage = 6
+		6:
+			if bool(client_scene.get("_has_move_destination")):
+				push_error("The escape key did not stop the walk")
+				get_tree().quit(1)
+				return
+			var dummy_view: Node3D = mob_views.get(DUMMY_INSTANCE_ID)
+			if dummy_view == null:
+				if elapsed_seconds - mouse_stage_time > 3.0:
+					push_error("The dummy enemy never reached the client")
+					get_tree().quit(1)
+				return
+			var screen_position: Vector2 = client_camera.unproject_position(
+				dummy_view.global_position + Vector3(0.0, 0.6, 0.0)
+			)
+			_push_click(screen_position, true)
+			_push_click(screen_position, false)
+			_push_click(screen_position, true)
+			_push_click(screen_position, false)
+			mouse_stage_time = elapsed_seconds
+			input_stage = 7
+		7:
+			if str(client_scene.get("_attack_target_id")) != DUMMY_INSTANCE_ID:
+				if elapsed_seconds - mouse_stage_time > 1.5:
+					push_error(
+						"The double click did not start the auto attack: %s"
+						% str(client_scene.get("_attack_target_id"))
+					)
+					get_tree().quit(1)
+				return
+			mouse_stage_time = elapsed_seconds
+			input_stage = 8
+		8:
+			if str(client_scene.get("_attack_target_id")) != DUMMY_INSTANCE_ID:
+				push_error("The auto attack lost its enemy")
+				get_tree().quit(1)
+				return
+			var local_player_id: int = int(client_scene.get("_local_player_id"))
+			var player_views: Dictionary = client_scene.get("_player_views")
+			var player_view: Node3D = player_views.get(local_player_id)
+			var dummy_body: Node3D = mob_views.get(DUMMY_INSTANCE_ID)
+			if player_view == null or dummy_body == null:
+				push_error("The client lost the bodies of the fighters")
+				get_tree().quit(1)
+				return
+			var distance: float = Vector2(
+				player_view.global_position.x - dummy_body.global_position.x,
+				player_view.global_position.z - dummy_body.global_position.z,
+			).length()
+			if distance > 2.6:
+				if elapsed_seconds - mouse_stage_time > 4.0:
+					push_error(
+						"The character did not walk into the range of the enemy: %.2f"
+						% distance
+					)
+					get_tree().quit(1)
+				return
+			input_stage = 9
+
+
+## Sends a button of the mouse to the client.
+func _push_click(position: Vector2, pressed: bool) -> void:
+	var event: InputEventMouseButton = InputEventMouseButton.new()
+	var button_index: int = MOUSE_BUTTON_LEFT
+	event.button_index = button_index
+	event.pressed = pressed
+	event.position = position
+	event.global_position = position
+	get_viewport().push_input(event, true)
 
 
 ## Sends a wheel event to the client.
