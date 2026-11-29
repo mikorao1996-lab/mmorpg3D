@@ -15,7 +15,7 @@ const MouseNavigationType: GDScript = preload("res://client/scripts/mouse_naviga
 @onready var status_label: Label = $StatusCanvas/StatusPanel/StatusLabel
 @onready var hint_label: Label = $StatusCanvas/HintLabel
 @onready var hint_panels_label: Label = $StatusCanvas/HintPanelsLabel
-@onready var camera: Camera3D = $Camera3D
+@onready var camera_rig: CameraRig = $CameraRig
 @onready var inventory_panel: PanelContainer = $InventoryCanvas/InventoryPanel
 @onready var npc_dialog_panel: PanelContainer = $QuestCanvas/NpcDialogPanel
 @onready var quest_tracker_panel: PanelContainer = $QuestCanvas/QuestTrackerPanel
@@ -68,11 +68,7 @@ var _move_arrival_radius: float = MOVE_ARRIVAL_RADIUS
 var _move_action: String = ""
 var _move_action_id: String = ""
 var _move_marker: MeshInstance3D = null
-var _camera_yaw: float = 0.0
-var _camera_pitch: float = CAMERA_DEFAULT_PITCH
-var _camera_distance: float = CAMERA_DEFAULT_DISTANCE
-var _camera_follow: Vector3 = Vector3.ZERO
-var _camera_follow_ready: bool = false
+var _camera: Camera3D = null
 var _camera_follow_player_id: int = 0
 var _pointer_button: int = 0
 var _pointer_press_position: Vector2 = Vector2.ZERO
@@ -82,16 +78,6 @@ var _last_click_kind: String = ""
 var _last_click_id: String = ""
 var _last_click_msec: int = 0
 
-const CAMERA_MIN_FOV: float = 35.0
-const CAMERA_MAX_FOV: float = 85.0
-const CAMERA_FOV_STEP: float = 5.0
-const CAMERA_ORBIT_SENSITIVITY: float = 0.006
-const CAMERA_MIN_PITCH: float = 0.18
-const CAMERA_MAX_PITCH: float = 1.15
-const CAMERA_DEFAULT_DISTANCE: float = 14.4
-const CAMERA_DEFAULT_PITCH: float = 0.588
-const CAMERA_FOLLOW_RESPONSE: float = 14.0
-const CAMERA_GROUND_CLEARANCE: float = 1.2
 const ORBIT_DRAG_THRESHOLD_PIXELS: float = 6.0
 const CLICK_MAX_PRESS_MSEC: int = 350
 const DOUBLE_CLICK_MSEC: int = 320
@@ -247,17 +233,16 @@ func _mob_definition(mob_id: String) -> Dictionary:
 
 ## Places the camera at the angle and the distance of the simulation config.
 ##
-## The old camera looked at the character from a fixed offset; the orbit
-## keeps the same point of view until the player turns the camera.
+## The rig keeps the same point of view that the config asks for until the
+## player turns the camera, so the first frame already looks at the character.
 func _setup_camera_defaults() -> void:
-	var camera_height: float = float(_simulation_config.get("camera_height", 8.0))
-	var camera_distance: float = float(_simulation_config.get("camera_distance", 12.0))
-	_camera_pitch = clampf(
-		atan2(camera_height, maxf(camera_distance, 0.1)),
-		CAMERA_MIN_PITCH,
-		CAMERA_MAX_PITCH,
+	camera_rig.configure(
+		float(_simulation_config.get("camera_height", 8.0)),
+		float(_simulation_config.get("camera_distance", 12.0)),
+		float(_simulation_config.get("camera_look_height", 1.4)),
 	)
-	_camera_distance = maxf(Vector2(camera_distance, camera_height).length(), 1.0)
+	camera_rig.set_ground_height(Callable(self, "_ground_height"))
+	_camera = camera_rig.get_camera()
 
 
 ## Returns the height of the terrain at the given position.
@@ -411,11 +396,11 @@ func _unhandled_input(event: InputEvent) -> void:
 	var mouse_event: InputEventMouseButton = event
 	if mouse_event.button_index == MOUSE_BUTTON_WHEEL_UP:
 		if mouse_event.pressed:
-			_zoom_camera(-CAMERA_FOV_STEP, mouse_event.position)
+			_zoom_camera(-1.0, mouse_event.position)
 		return
 	if mouse_event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 		if mouse_event.pressed:
-			_zoom_camera(CAMERA_FOV_STEP, mouse_event.position)
+			_zoom_camera(1.0, mouse_event.position)
 		return
 	if (
 		mouse_event.button_index != MOUSE_BUTTON_LEFT
@@ -464,15 +449,11 @@ func _interface_panels() -> Array[Control]:
 	return panels
 
 
-## Zooms the camera in or out.
-func _zoom_camera(step: float, position: Vector2) -> void:
+## Moves the camera closer or farther by a number of steps of the wheel.
+func _zoom_camera(steps: float, position: Vector2) -> void:
 	if _is_position_over_interface(position):
 		return
-	camera.fov = clampf(
-		camera.fov + step,
-		CAMERA_MIN_FOV,
-		CAMERA_MAX_FOV,
-	)
+	camera_rig.zoom(steps)
 
 
 ## Closes the open windows, and drops the target when nothing was open.
@@ -510,6 +491,7 @@ func _process(_delta: float) -> void:
 			status_label.text = ""
 	if _entity_views != null:
 		_entity_views.call("update_target_position")
+		_entity_views.call("interpolate_entities", _delta)
 	_update_camera(_delta)
 	_update_move_marker()
 	_update_pointer_hover()
@@ -632,19 +614,17 @@ func _on_world_snapshot(snapshot: Dictionary) -> void:
 		if not _npc_states.has(npc_id):
 			_entity_views.call("remove_npc_view", npc_id)
 		else:
-			var npc_view: Node3D = _npc_views[npc_id]
-			npc_view.position = _terrain_position(_npc_states[npc_id]["position"])
+			_set_npc_pose(npc_id)
 	for npc_id: String in _npc_states:
 		_ensure_npc_view(npc_id)
-		var npc_view: Node3D = _npc_views[npc_id]
-		npc_view.position = _terrain_position(_npc_states[npc_id]["position"])
+		_set_npc_pose(npc_id)
 	var existing_mob_ids: Array = _mob_views.keys()
 	for mob_id: String in existing_mob_ids:
 		if not _mob_states.has(mob_id):
 			_entity_views.call("remove_mob_view", mob_id)
 		else:
 			var mob_view: Node3D = _mob_views[mob_id]
-			mob_view.position = _terrain_position(_mob_states[mob_id]["position"])
+			_set_mob_pose(mob_id)
 			mob_view.visible = float(_mob_states[mob_id]["health"]) > 0.0
 	var existing_drop_ids: Array = _drop_views.keys()
 	for drop_id: int in existing_drop_ids:
@@ -720,7 +700,12 @@ func _render_snapshot_buffer() -> void:
 			player_view.set_simulated_position(_terrain_position(_predicted_position))
 			continue
 		var older_position: Vector3 = older_positions.get(player_id, newer_position)
-		player_view.position = _terrain_position(older_position.lerp(newer_position, interpolation_alpha))
+		_entity_views.call(
+			"set_entity_target",
+			"player_%d" % player_id,
+			player_view,
+			_terrain_position(older_position.lerp(newer_position, interpolation_alpha)),
+		)
 
 
 func _ensure_player_view(player_id: int) -> void:
@@ -741,6 +726,34 @@ func _ensure_npc_view(npc_id: String) -> void:
 func _ensure_loot_view(drop_id: int) -> void:
 	if _entity_views != null:
 		_entity_views.call("ensure_loot_view", drop_id)
+
+
+## Sends the pose of an NPC of the snapshot to its view.
+func _set_npc_pose(npc_id: String) -> void:
+	var npc_view: Node3D = _npc_views.get(npc_id)
+	var npc_state: Dictionary = _npc_states.get(npc_id, {})
+	if npc_view == null or npc_state.is_empty():
+		return
+	_entity_views.call(
+		"set_entity_target",
+		"npc_%s" % npc_id,
+		npc_view,
+		_terrain_position(npc_state["position"]),
+	)
+
+
+## Sends the pose of a mob of the snapshot to its view.
+func _set_mob_pose(mob_id: String) -> void:
+	var mob_view: Node3D = _mob_views.get(mob_id)
+	var mob_state: Dictionary = _mob_states.get(mob_id, {})
+	if mob_view == null or mob_state.is_empty():
+		return
+	_entity_views.call(
+		"set_entity_target",
+		"mob_%s" % mob_id,
+		mob_view,
+		_terrain_position(mob_state["position"]),
+	)
 
 
 ## Updates the nameplates above the players.
@@ -1248,8 +1261,9 @@ func _resolve_movement_input() -> Vector2:
 ## The keys follow the camera, so the character walks away from the view when
 ## the player holds the forward key, whatever the angle of the camera is.
 func _camera_relative_direction(input_direction: Vector2) -> Vector2:
-	var forward: Vector3 = Vector3(-sin(_camera_yaw), 0.0, -cos(_camera_yaw))
-	var right: Vector3 = Vector3(cos(_camera_yaw), 0.0, -sin(_camera_yaw))
+	var yaw: float = camera_rig.yaw
+	var forward: Vector3 = Vector3(-sin(yaw), 0.0, -cos(yaw))
+	var right: Vector3 = Vector3(cos(yaw), 0.0, -sin(yaw))
 	var world_direction: Vector3 = right * input_direction.x - forward * input_direction.y
 	return Vector2(world_direction.x, world_direction.z)
 
@@ -1366,6 +1380,10 @@ func _walk_to(point: Vector3) -> void:
 	_has_move_destination = true
 	_attack_target_id = ""
 	_update_move_marker()
+	EntityVisualEffectsType.spawn_move_target_marker(
+		self,
+		_terrain_position(_move_destination),
+	)
 
 
 ## Walks to an entity and uses it when the character is close enough.
@@ -1448,12 +1466,7 @@ func _handle_pointer_motion(event: InputEventMouseMotion) -> void:
 		if event.position.distance_to(_pointer_press_position) < ORBIT_DRAG_THRESHOLD_PIXELS:
 			return
 		_pointer_dragged = true
-	_camera_yaw = wrapf(_camera_yaw - event.relative.x * CAMERA_ORBIT_SENSITIVITY, -PI, PI)
-	_camera_pitch = clampf(
-		_camera_pitch - event.relative.y * CAMERA_ORBIT_SENSITIVITY,
-		CAMERA_MIN_PITCH,
-		CAMERA_MAX_PITCH,
-	)
+	camera_rig.orbit(event.relative)
 
 
 ## Uses the click when the player did not drag the camera.
@@ -1526,8 +1539,8 @@ func _register_click(kind: String, picked_id: String) -> bool:
 func _pick_at(position: Vector2) -> Dictionary:
 	if _entity_views == null:
 		return {}
-	var origin: Vector3 = camera.project_ray_origin(position)
-	var direction: Vector3 = camera.project_ray_normal(position)
+	var origin: Vector3 = _camera.project_ray_origin(position)
+	var direction: Vector3 = _camera.project_ray_normal(position)
 	var entity_hit: Dictionary = MouseNavigationType.pick_entity(
 		origin,
 		direction,
@@ -1660,33 +1673,12 @@ func _update_camera(delta: float) -> void:
 	var local_view: PlayerBodyAdapter = _player_views.get(_local_player_id)
 	if local_view == null:
 		return
+	var focus: Vector3 = _terrain_position(local_view.global_position)
 	if _camera_follow_player_id != _local_player_id:
 		_camera_follow_player_id = _local_player_id
-		_camera_follow_ready = false
-	var focus: Vector3 = _terrain_position(local_view.global_position)
-	var offset: Vector3 = Vector3(
-		sin(_camera_yaw) * cos(_camera_pitch),
-		sin(_camera_pitch),
-		cos(_camera_yaw) * cos(_camera_pitch),
-	) * _camera_distance
-	var desired: Vector3 = focus + offset
-	desired.y = maxf(
-		desired.y,
-		_ground_height(desired.x, desired.z) + CAMERA_GROUND_CLEARANCE,
-	)
-	if _camera_follow_ready:
-		_camera_follow = _camera_follow.lerp(
-			desired,
-			clampf(delta * CAMERA_FOLLOW_RESPONSE, 0.0, 1.0),
-		)
-	else:
-		_camera_follow = desired
-		_camera_follow_ready = true
-	camera.global_position = _camera_follow
-	camera.look_at(
-		focus + Vector3(0.0, float(_simulation_config["camera_look_height"]), 0.0),
-		Vector3.UP,
-	)
+		camera_rig.snap_to(focus)
+		return
+	camera_rig.follow_target(focus, delta)
 
 
 ## Highlights the entity under the pointer and shows the cursor of the action.

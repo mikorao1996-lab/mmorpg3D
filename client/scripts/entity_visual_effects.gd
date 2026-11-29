@@ -13,6 +13,12 @@ const TARGET_COLOR_QUEST: Color = Color(0.95, 0.78, 0.3)
 const FLASH_COLOR: Color = Color(1.0, 0.42, 0.3)
 const FLASH_DURATION_SECONDS: float = 0.12
 const RING_HEIGHT: float = 0.06
+const MOVE_MARKER_COLOR: Color = Color(0.42, 0.93, 0.66)
+const MOVE_MARKER_HEIGHT: float = 0.05
+const MOVE_MARKER_RADIUS: float = 0.5
+const MOVE_MARKER_START_SCALE: float = 1.35
+const MOVE_MARKER_END_SCALE: float = 0.35
+const MOVE_MARKER_SECONDS: float = 0.45
 const TEXT_RISE_SECONDS: float = 0.85
 const TEXT_FADE_SECONDS: float = 0.45
 const TEXT_RISE_DISTANCE: float = 1.25
@@ -58,6 +64,64 @@ static func create_target_ring(radius: float, color: Color) -> MeshInstance3D:
 	ring.position.y = RING_HEIGHT
 	ring.visible = false
 	return ring
+
+
+## Pulses a ring on the ground where the player sent the character.
+##
+## The ring answers the click at once: it starts wide, shrinks, and fades away
+## long before the character reaches the point, so the player sees that the
+## click was taken even when the destination is far. The ring frees itself when
+## the pulse ends; the target ring of the destination keeps marking the point.
+static func spawn_move_target_marker(
+	parent: Node3D,
+	world_position: Vector3,
+	radius: float = MOVE_MARKER_RADIUS,
+) -> void:
+	if parent == null or not parent.is_inside_tree():
+		return
+	var torus: TorusMesh = TorusMesh.new()
+	torus.inner_radius = maxf(radius * 0.78, 0.05)
+	torus.outer_radius = maxf(radius, 0.08)
+	torus.rings = 24
+	torus.ring_segments = 8
+
+	var material: StandardMaterial3D = StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.albedo_color = Color(
+		MOVE_MARKER_COLOR.r,
+		MOVE_MARKER_COLOR.g,
+		MOVE_MARKER_COLOR.b,
+		0.9,
+	)
+	material.emission_enabled = true
+	material.emission = MOVE_MARKER_COLOR
+	material.emission_energy_multiplier = 1.6
+
+	var ring: MeshInstance3D = MeshInstance3D.new()
+	ring.name = "MoveTargetMarker"
+	ring.mesh = torus
+	ring.material_override = material
+	ring.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+	ring.position = world_position + Vector3(0.0, MOVE_MARKER_HEIGHT, 0.0)
+	ring.scale = Vector3.ONE * MOVE_MARKER_START_SCALE
+	parent.add_child(ring)
+
+	var tween: Tween = ring.create_tween()
+	tween.set_parallel(true)
+	tween.tween_property(
+		ring,
+		"scale",
+		Vector3.ONE * MOVE_MARKER_END_SCALE,
+		MOVE_MARKER_SECONDS,
+	).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tween.tween_property(
+		material,
+		"albedo_color:a",
+		0.0,
+		MOVE_MARKER_SECONDS,
+	).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tween.chain().tween_callback(ring.queue_free)
 
 
 ## Shows the number of the damage or of the healing over an entity.

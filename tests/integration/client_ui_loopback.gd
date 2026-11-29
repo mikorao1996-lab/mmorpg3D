@@ -18,7 +18,7 @@ var loot_granted: bool = false
 var panel_showed_inventory: bool = false
 var use_request_rejected: bool = false
 var input_stage: int = 0
-var camera_fov_before: float = 0.0
+var camera_distance_before: float = 0.0
 var mouse_stage_time: float = 0.0
 
 const TEST_PORT: int = 7791
@@ -102,7 +102,7 @@ func _process(delta: float) -> void:
 		loot_granted = _grant_loot()
 		if loot_granted:
 			input_stage = 1
-			camera_fov_before = (client_scene.get_node("Camera3D") as Camera3D).fov
+			camera_distance_before = (client_scene.get_node("CameraRig") as CameraRig).distance
 
 	if loot_granted and not panel_showed_inventory:
 		panel_showed_inventory = _check_panel_state()
@@ -204,18 +204,18 @@ func _on_player_authenticated(peer_id: int) -> void:
 ## not move the camera, over the world it zooms the camera, and the escape key
 ## closes the open window.
 func _check_input_separation() -> void:
-	var camera: Camera3D = client_scene.get_node("Camera3D")
+	var camera_rig: CameraRig = client_scene.get_node("CameraRig")
 	match input_stage:
 		1:
-			if not is_equal_approx(camera.fov, camera_fov_before):
+			if not is_equal_approx(camera_rig.distance, camera_distance_before):
 				push_error("The wheel of the mouse over the interface moved the camera")
 				get_tree().quit(1)
 				return
-			camera_fov_before = camera.fov
+			camera_distance_before = camera_rig.distance
 			_push_wheel(Vector2(200.0, 200.0), MOUSE_BUTTON_WHEEL_UP)
 			input_stage = 2
 		2:
-			if is_equal_approx(camera.fov, camera_fov_before):
+			if is_equal_approx(camera_rig.distance, camera_distance_before):
 				push_error("The wheel of the mouse over the world did not move the camera")
 				get_tree().quit(1)
 				return
@@ -235,7 +235,7 @@ func _check_input_separation() -> void:
 ## it. A double click on an enemy must choose it, walk the character into the
 ## range of the ability, and keep the auto attack on the same enemy.
 func _check_mouse_controls() -> void:
-	var client_camera: Camera3D = client_scene.get_node("Camera3D")
+	var client_camera: Camera3D = client_scene.get_node("CameraRig/FollowCamera")
 	var mob_views: Dictionary = client_scene.get("_mob_views")
 	match input_stage:
 		4:

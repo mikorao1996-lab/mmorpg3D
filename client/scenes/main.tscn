@@ -1,6 +1,7 @@
 [gd_scene format=3 uid="uid://dau1oo253n2tp"]
 
 [ext_resource type="Script" uid="uid://sktydkhb68lh" path="res://client/scripts/main.gd" id="1"]
+[ext_resource type="Script" uid="uid://bk57ylcq4grhb" path="res://client/scripts/camera_rig.gd" id="7"]
 [ext_resource type="Script" path="res://client/scripts/inventory_panel.gd" id="2"]
 [ext_resource type="Script" path="res://client/scripts/quest_tracker_panel.gd" id="3"]
 [ext_resource type="Script" path="res://client/scripts/npc_dialog_panel.gd" id="4"]
@@ -10,9 +11,8 @@
 [node name="ClientMain" type="Node3D"]
 script = ExtResource("1")
 
-[node name="Camera3D" type="Camera3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 0.866025, 0.5, 0, -0.5, 0.866025, 0, 5, 8)
-current = true
+[node name="CameraRig" type="Node3D" parent="."]
+script = ExtResource("7")
 
 [node name="StatusCanvas" type="CanvasLayer" parent="."]
 

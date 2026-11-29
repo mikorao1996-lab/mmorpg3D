@@ -17,6 +17,15 @@ const NAMEPLATE_HEIGHT: float = 0.11
 const NAMEPLATE_BAR_OFFSET: float = 0.2
 const NAMEPLATE_LABEL_OFFSET: float = 0.14
 
+## The share of the way to the target that a view walks in a second.
+##
+## The snapshots arrive ten times a second, and the views ease towards the
+## poses they carry, so the world moves without a stutter whatever the rate of
+## the packets and the frames is.
+const INTERPOLATION_SMOOTHNESS: float = 14.0
+const TELEPORT_DISTANCE_SQUARED: float = 64.0
+const FACING_MOVE_EPSILON_SQUARED: float = 0.0004
+
 const NAME_COLOR_PLAYER: Color = Color(0.55, 0.85, 1.0)
 const NAME_COLOR_PARTY: Color = Color(0.35, 0.95, 0.45)
 const NAME_COLOR_NPC: Color = Color(1.0, 0.86, 0.38)
@@ -42,6 +51,7 @@ var _player_names: Dictionary = {}
 var _party_members: Dictionary = {}
 var _mob_nameplates: Dictionary = {}
 var _npc_nameplates: Dictionary = {}
+var _target_poses: Dictionary = {}
 
 
 ## Connects the manager to the scene and to the game data.
@@ -59,6 +69,75 @@ func setup(root: Node3D, config: Dictionary, registry: Dictionary) -> void:
 	)
 	_hover_ring.name = "HoverRing"
 	_root.add_child(_hover_ring)
+
+
+## Remembers the pose the view of an entity has to reach.
+##
+## The snapshot says where the entity is; the view walks there over the frames.
+## The facing is taken from the direction of the walk, so a body that moves
+## turns towards its movement instead of sliding sideways. A pose that jumps
+## farther than a teleport snaps at once, because a walk would be wrong.
+func set_entity_target(
+	entity_key: String,
+	view: Node3D,
+	target_position: Vector3,
+	yaw: float = NAN,
+) -> void:
+	if view == null:
+		return
+	var target: Dictionary = _target_poses.get(entity_key, {})
+	var is_new: bool = target.is_empty()
+	var target_yaw: float = yaw
+	if is_nan(target_yaw):
+		var previous: Vector3 = target.get("position", target_position)
+		var step: Vector3 = target_position - previous
+		step.y = 0.0
+		if step.length_squared() > FACING_MOVE_EPSILON_SQUARED:
+			target_yaw = atan2(step.x, step.z)
+		else:
+			target_yaw = float(target.get("yaw", 0.0))
+	_target_poses[entity_key] = {
+		"view": view,
+		"position": target_position,
+		"yaw": target_yaw,
+	}
+	# The first pose of a view places it at once: a body that just appeared has
+	# no previous point to walk from.
+	if is_new:
+		view.position = target_position
+		view.rotation.y = target_yaw
+
+
+## Forgets the pose of an entity, so a removed view leaves no work behind.
+func clear_entity_target(entity_key: String) -> void:
+	_target_poses.erase(entity_key)
+
+
+## Moves the views towards the poses of the last snapshot.
+##
+## The weight of the step comes from the elapsed time, so the motion stays the
+## same at 30 and at 144 frames per second.
+func interpolate_entities(
+	delta: float,
+	smoothing_speed: float = INTERPOLATION_SMOOTHNESS,
+) -> void:
+	if delta <= 0.0 or not is_finite(delta):
+		return
+	var weight: float = 1.0 - exp(-smoothing_speed * delta)
+	for entity_key: String in _target_poses.keys():
+		var target: Dictionary = _target_poses[entity_key]
+		var view: Node3D = target["view"]
+		if view == null or not is_instance_valid(view):
+			_target_poses.erase(entity_key)
+			continue
+		var target_position: Vector3 = target["position"]
+		var target_yaw: float = float(target["yaw"])
+		if view.position.distance_squared_to(target_position) > TELEPORT_DISTANCE_SQUARED:
+			view.position = target_position
+			view.rotation.y = target_yaw
+			continue
+		view.position = view.position.lerp(target_position, weight)
+		view.rotation.y = lerp_angle(view.rotation.y, target_yaw, weight)
 
 
 ## Returns the definition of a mob.
@@ -192,6 +271,7 @@ func remove_player_view(peer_id: int) -> void:
 	player_view.queue_free()
 	player_views.erase(peer_id)
 	_player_names.erase(peer_id)
+	clear_entity_target("player_%d" % peer_id)
 	_previous_health.erase("player_%d" % peer_id)
 
 
@@ -203,6 +283,7 @@ func remove_mob_view(mob_id: String) -> void:
 	mob_view.queue_free()
 	mob_views.erase(mob_id)
 	_mob_nameplates.erase(mob_id)
+	clear_entity_target("mob_%s" % mob_id)
 	_previous_health.erase("mob_%s" % mob_id)
 
 
@@ -214,6 +295,7 @@ func remove_npc_view(npc_id: String) -> void:
 	npc_view.queue_free()
 	npc_views.erase(npc_id)
 	_npc_nameplates.erase(npc_id)
+	clear_entity_target("npc_%s" % npc_id)
 
 
 ## Removes the view of a drop.
