@@ -232,8 +232,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\integration\run_integr
 ```
 C → S  KEY_EXCHANGE           { client_ephemeral_pub: 32 bytes }
 S → C  KEY_EXCHANGE_RESULT    { server_ephemeral_pub: 32 bytes,
-                                server_static_pub_fingerprint: 32 bytes,
-                                server_challenge: 32 bytes }
+								server_static_pub_fingerprint: 32 bytes,
+								server_challenge: 32 bytes }
 ```
 
 Обе стороны вычисляют:
@@ -241,10 +241,10 @@ S → C  KEY_EXCHANGE_RESULT    { server_ephemeral_pub: 32 bytes,
 ```
 shared_secret = X25519(client_eph_pub, server_eph_pub)
 enc_key || mac_key = HKDF-SHA256(
-    ikm = shared_secret,
-    salt = server_challenge,
-    info = "mmorpg3d v11 channel",
-    L = 64 bytes
+	ikm = shared_secret,
+	salt = server_challenge,
+	info = "mmorpg3d v11 channel",
+	L = 64 bytes
 )
 ```
 
