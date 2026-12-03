@@ -6,6 +6,7 @@ const ProtocolConstantsType: GDScript = preload("res://shared/protocol/protocol_
 const GameDataRegistryType: GDScript = preload("res://shared/data/game_data_registry.gd")
 const WorldSnapshotParserType: GDScript = preload("res://client/scripts/world_snapshot_parser.gd")
 const WorldBuilderType: GDScript = preload("res://client/scripts/world_builder.gd")
+const GraphicsQualityType: GDScript = preload("res://client/scripts/graphics_quality.gd")
 const UiThemeFactoryType: GDScript = preload("res://client/scripts/ui_theme_factory.gd")
 const EntityViewManagerType: GDScript = preload("res://client/scripts/entity_view_manager.gd")
 const HudControllerType: GDScript = preload("res://client/scripts/hud_controller.gd")
@@ -157,11 +158,18 @@ func _build_landscape() -> void:
 	if ground != null:
 		ground.queue_free()
 	_world_builder = WorldBuilderType.new(_simulation_config)
+	var quality: int = GraphicsQualityType.detect()
 	add_child(_world_builder.build_terrain())
 	add_child(_world_builder.build_props(_collect_occupied_positions()))
 	_world_builder.build_water(self)
-	_world_builder.build_foliage_layer(self)
-	_world_builder.setup_atmosphere(self)
+	_world_builder.build_foliage_layer(
+		self,
+		GraphicsQualityType.foliage_count(
+			int(_simulation_config["foliage_count"]),
+			quality,
+		),
+	)
+	_world_builder.setup_atmosphere(self, quality)
 
 
 ## Builds the interface of the client.

@@ -11,6 +11,8 @@ extends RefCounted
 
 const PlayerBodyAdapterType: GDScript = preload("res://client/scripts/player_body_adapter.gd")
 const EntityVisualEffectsType: GDScript = preload("res://client/scripts/entity_visual_effects.gd")
+const CharacterMeshBuilderType: GDScript = preload("res://client/scripts/character_mesh_builder.gd")
+const GraphicsQualityType: GDScript = preload("res://client/scripts/graphics_quality.gd")
 
 const NAMEPLATE_WIDTH: float = 1.1
 const NAMEPLATE_HEIGHT: float = 0.11
@@ -40,6 +42,7 @@ var drop_views: Dictionary = {}
 var mob_types_by_instance: Dictionary = {}
 
 var _root: Node3D = null
+var _quality: int = GraphicsQualityType.Quality.MEDIUM
 var _config: Dictionary = {}
 var _registry: Dictionary = {}
 var _target_ring: MeshInstance3D = null
@@ -59,6 +62,7 @@ func setup(root: Node3D, config: Dictionary, registry: Dictionary) -> void:
 	_root = root
 	_config = config
 	_registry = registry
+	_quality = GraphicsQualityType.detect()
 	if _root == null:
 		return
 	_target_ring = EntityVisualEffectsType.create_target_ring(1.0, Color(1.0, 1.0, 1.0))
@@ -157,24 +161,26 @@ func ensure_player_view(peer_id: int) -> void:
 	player_view.name = "Player_%d" % peer_id
 	player_view.collision_layer = 0
 	player_view.collision_mask = 0
-	var mesh_instance: MeshInstance3D = MeshInstance3D.new()
-	var capsule: CapsuleMesh = CapsuleMesh.new()
-	capsule.radius = float(_config["player_visual_radius"])
-	capsule.height = float(_config["player_visual_height"])
-	mesh_instance.mesh = capsule
-	mesh_instance.material_override = StandardMaterial3D.new()
-	mesh_instance.name = "Visual"
-	mesh_instance.position.y = capsule.height / 2.0
-	player_view.add_child(mesh_instance)
+	var body_height: float = float(_config["player_visual_height"])
+	var body_radius: float = float(_config["player_visual_radius"])
+	var built: Dictionary = CharacterMeshBuilderType.build_character(
+		player_view,
+		Color(0.25, 0.52, 0.88),
+		false,
+		_quality,
+		body_height,
+		body_radius,
+	)
+	player_view.set_meta("character_material", built["material"])
 	var collision_shape: CollisionShape3D = CollisionShape3D.new()
 	var capsule_shape: CapsuleShape3D = CapsuleShape3D.new()
-	capsule_shape.radius = float(_config["player_visual_radius"])
-	capsule_shape.height = float(_config["player_visual_height"])
+	capsule_shape.radius = body_radius
+	capsule_shape.height = body_height
 	collision_shape.shape = capsule_shape
-	collision_shape.position.y = capsule_shape.height / 2.0
+	collision_shape.position.y = body_height / 2.0
 	player_view.add_child(collision_shape)
-	player_view.build_facing_marker(capsule.radius, capsule.height)
-	player_view.build_nameplate(capsule.height + 0.45)
+	player_view.build_facing_marker(body_radius, body_height)
+	player_view.build_nameplate(body_height + 0.45)
 	_root.add_child(player_view)
 	player_views[peer_id] = player_view
 	set_player_color(peer_id, Color(0.25, 0.7, 0.95))
@@ -184,33 +190,36 @@ func ensure_player_view(peer_id: int) -> void:
 func ensure_mob_view(mob_id: String) -> void:
 	if mob_views.has(mob_id) or _root == null:
 		return
-	var mob_definition: Dictionary = mob_definition(mob_id)
+	var mob_def: Dictionary = mob_definition(mob_id)
 	var mob_view: Node3D = Node3D.new()
 	mob_view.name = "Mob_%s" % mob_id
-	var mesh_instance: MeshInstance3D = MeshInstance3D.new()
-	var capsule: CapsuleMesh = CapsuleMesh.new()
-	capsule.radius = float(mob_definition.get("visual_radius", 0.5))
-	capsule.height = float(mob_definition.get("visual_height", 1.0))
-	mesh_instance.mesh = capsule
-	var material: StandardMaterial3D = StandardMaterial3D.new()
-	material.albedo_color = (
+	var is_boss: bool = bool(mob_def.get("is_boss", false))
+	var body_height: float = float(mob_def.get("visual_height", 1.0))
+	var body_radius: float = float(mob_def.get("visual_radius", 0.5))
+	var mob_color: Color = (
 		Color(0.78, 0.24, 0.2)
-		if bool(mob_definition.get("is_boss", false))
-		else Color(0.35, 0.78, 0.38)
+		if is_boss
+		else Color(0.22, 0.58, 0.28)
 	)
-	mesh_instance.material_override = material
-	mesh_instance.position.y = capsule.height / 2.0
-	mob_view.add_child(mesh_instance)
+	var built: Dictionary = CharacterMeshBuilderType.build_character(
+		mob_view,
+		mob_color,
+		is_boss,
+		_quality,
+		body_height,
+		body_radius,
+	)
+	mob_view.set_meta("character_material", built["material"])
 	_root.add_child(mob_view)
 	mob_views[mob_id] = mob_view
 	var name_label: Dictionary = _build_nameplate(
 		mob_view,
-		capsule.height + 0.4,
+		body_height + 0.4,
 		NAME_COLOR_MOB,
 	)
 	name_label["label"].text = tr("nameplate_mob_name") % [
-		tr(str(mob_definition.get("name_key", mob_id))),
-		int(mob_definition.get("level", 1)),
+		tr(str(mob_def.get("name_key", mob_id))),
+		int(mob_def.get("level", 1)),
 	]
 	_mob_nameplates[mob_id] = name_label
 
@@ -222,21 +231,22 @@ func ensure_npc_view(npc_id: String) -> void:
 	var npc_definition: Dictionary = _registry.get("npcs", {}).get(npc_id, {})
 	var npc_view: Node3D = Node3D.new()
 	npc_view.name = "Npc_%s" % npc_id
-	var mesh_instance: MeshInstance3D = MeshInstance3D.new()
-	var capsule: CapsuleMesh = CapsuleMesh.new()
-	capsule.radius = float(_config["player_visual_radius"])
-	capsule.height = float(_config["player_visual_height"])
-	mesh_instance.mesh = capsule
-	var material: StandardMaterial3D = StandardMaterial3D.new()
-	material.albedo_color = Color(0.85, 0.72, 0.3)
-	mesh_instance.material_override = material
-	mesh_instance.position.y = capsule.height / 2.0
-	npc_view.add_child(mesh_instance)
+	var body_height: float = float(_config["player_visual_height"])
+	var body_radius: float = float(_config["player_visual_radius"])
+	var built: Dictionary = CharacterMeshBuilderType.build_character(
+		npc_view,
+		Color(0.85, 0.72, 0.3),
+		false,
+		_quality,
+		body_height,
+		body_radius,
+	)
+	npc_view.set_meta("character_material", built["material"])
 	_root.add_child(npc_view)
 	npc_views[npc_id] = npc_view
 	var nameplate: Dictionary = _build_nameplate(
 		npc_view,
-		capsule.height + 0.4,
+		body_height + 0.4,
 		NAME_COLOR_NPC,
 	)
 	nameplate["label"].text = tr(str(npc_definition.get("name_key", npc_id)))
@@ -312,9 +322,9 @@ func set_player_color(peer_id: int, color: Color) -> void:
 	var player_view: PlayerBodyAdapter = player_views.get(peer_id)
 	if player_view == null:
 		return
-	var mesh_instance: MeshInstance3D = player_view.get_node("Visual")
-	var material: StandardMaterial3D = mesh_instance.material_override
-	material.albedo_color = color
+	var material: ShaderMaterial = player_view.get_meta("character_material", null)
+	if material != null:
+		material.set_shader_parameter("body_color", Vector3(color.r, color.g, color.b))
 
 
 ## Remembers the name of a player.
@@ -564,11 +574,8 @@ func _show_change(key: String, health: float, view: Node3D) -> void:
 	)
 	if kind != "damage":
 		return
-	var mesh_instance: Node3D = view.get_node_or_null("Visual")
-	if mesh_instance == null:
-		return
-	var material: StandardMaterial3D = mesh_instance.material_override
-	if not material is StandardMaterial3D:
+	var material: Material = view.get_meta("character_material", null)
+	if material == null:
 		return
 	EntityVisualEffectsType.flash_damage(view, material)
 

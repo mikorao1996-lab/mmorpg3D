@@ -191,34 +191,50 @@ static func spawn_floating_combat_text(
 ##
 ## The flash is short: the color returns to the color of the entity, so the
 ## next hit starts from the same place.
-static func flash_damage(node: Node, material: StandardMaterial3D) -> void:
+static func flash_damage(node: Node, material: Material) -> void:
 	if node == null or material == null or not node.is_inside_tree():
 		return
-	var base_color: Color = material.albedo_color
-	material.emission_enabled = true
-	material.emission = FLASH_COLOR
 	var tween: Tween = node.create_tween()
-	tween.tween_property(
-		material,
-		"albedo_color",
-		FLASH_COLOR,
-		FLASH_DURATION_SECONDS * 0.35,
-	)
-	tween.parallel().tween_property(
-		material,
-		"emission_energy_multiplier",
-		2.0,
-		FLASH_DURATION_SECONDS * 0.35,
-	)
-	tween.tween_property(
-		material,
-		"albedo_color",
-		base_color,
-		FLASH_DURATION_SECONDS * 0.65,
-	)
-	tween.parallel().tween_property(
-		material,
-		"emission_energy_multiplier",
-		0.0,
-		FLASH_DURATION_SECONDS * 0.65,
-	)
+	if material is ShaderMaterial:
+		var shader_material: ShaderMaterial = material
+		tween.tween_property(
+			shader_material,
+			"shader_parameter/flash",
+			1.0,
+			FLASH_DURATION_SECONDS * 0.35,
+		)
+		tween.tween_property(
+			shader_material,
+			"shader_parameter/flash",
+			0.0,
+			FLASH_DURATION_SECONDS * 0.65,
+		)
+	elif material is StandardMaterial3D:
+		var standard_material: StandardMaterial3D = material
+		var base_color: Color = standard_material.albedo_color
+		standard_material.emission_enabled = true
+		standard_material.emission = FLASH_COLOR
+		tween.tween_property(
+			standard_material,
+			"albedo_color",
+			FLASH_COLOR,
+			FLASH_DURATION_SECONDS * 0.35,
+		)
+		tween.parallel().tween_property(
+			standard_material,
+			"emission_energy_multiplier",
+			2.0,
+			FLASH_DURATION_SECONDS * 0.35,
+		)
+		tween.tween_property(
+			standard_material,
+			"albedo_color",
+			base_color,
+			FLASH_DURATION_SECONDS * 0.65,
+		)
+		tween.parallel().tween_property(
+			standard_material,
+			"emission_energy_multiplier",
+			0.0,
+			FLASH_DURATION_SECONDS * 0.65,
+		)

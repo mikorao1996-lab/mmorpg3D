@@ -16,6 +16,7 @@ extends RefCounted
 ## `WorldLiveness`, so this file stays about the landscape itself.
 
 const TerrainShaderType: Shader = preload("res://client/shaders/terrain_pbr.gdshader")
+const GraphicsQualityType: GDScript = preload("res://client/scripts/graphics_quality.gd")
 
 const DEFAULT_TERRAIN_RESOLUTION: int = 72
 const PROP_CLEAR_RADIUS: float = 11.0
@@ -203,9 +204,11 @@ func build_props(occupied_positions: Array = []) -> MeshInstance3D:
 ## gives the world depth, the glow lights the bright parts of the scene, and
 ## the ambient occlusion keeps the objects in contact with the ground. It is
 ## built in code, so the look of the world lives in one place.
-func setup_atmosphere(root: Node3D) -> void:
+func setup_atmosphere(root: Node3D, quality: int = -1) -> void:
 	if root == null:
 		return
+	if quality < GraphicsQualityType.Quality.LOW:
+		quality = GraphicsQualityType.detect()
 	var environment: Environment = Environment.new()
 	environment.background_mode = Environment.BG_SKY
 	environment.sky = _build_sky()
@@ -213,15 +216,15 @@ func setup_atmosphere(root: Node3D) -> void:
 	environment.ambient_light_sky_contribution = 0.75
 	environment.tonemap_mode = Environment.TONE_MAPPER_ACES
 	environment.tonemap_exposure = 1.05
-	environment.volumetric_fog_enabled = true
-	environment.volumetric_fog_density = 0.012
+	environment.volumetric_fog_enabled = quality >= GraphicsQualityType.Quality.MEDIUM
+	environment.volumetric_fog_density = GraphicsQualityType.fog_density(quality)
 	environment.volumetric_fog_albedo = Color(0.75, 0.84, 0.92)
 	environment.volumetric_fog_emission_energy = 0.2
-	environment.glow_enabled = true
+	environment.glow_enabled = quality >= GraphicsQualityType.Quality.MEDIUM
 	environment.glow_intensity = 0.6
 	environment.glow_bloom = 0.25
 	environment.glow_hdr_threshold = 1.1
-	environment.ssao_enabled = true
+	environment.ssao_enabled = GraphicsQualityType.ssao_enabled(quality)
 	environment.ssao_radius = 1.5
 	environment.ssao_intensity = 1.8
 
@@ -235,7 +238,7 @@ func setup_atmosphere(root: Node3D) -> void:
 	sun.rotation_degrees = Vector3(-48.0, 35.0, 0.0)
 	sun.light_color = Color(1.0, 0.94, 0.84)
 	sun.light_energy = 1.35
-	sun.shadow_enabled = true
+	sun.shadow_enabled = GraphicsQualityType.shadow_enabled(quality)
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 	sun.directional_shadow_max_distance = 120.0
 	root.add_child(sun)

@@ -23,6 +23,11 @@ godot --path D:\Dev\mmorpg3D --editor
 
 The main client scene is `client/scenes/main.tscn`.
 
+The client uses procedural character meshes with toon shading and automatically
+selects LOW, MEDIUM, or HIGH graphics quality based on the graphics adapter.
+Set `mmorpg3d/graphics/quality` in `project.godot` to `"low"`, `"medium"`,
+`"high"`, or `"auto"` to override the automatic selection.
+
 ## Headless server
 
 The server requires `MMORPG3D_DB_HOST`, `MMORPG3D_DB_PORT`,

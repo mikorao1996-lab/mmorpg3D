@@ -28,3 +28,7 @@ window/stretch/aspect="expand"
 [internationalization]
 
 locale/translations=PackedStringArray("res://resources/translations/bootstrap.en.translation", "res://resources/translations/bootstrap.ru.translation")
+
+[mmorpg3d]
+
+graphics/quality="auto"
