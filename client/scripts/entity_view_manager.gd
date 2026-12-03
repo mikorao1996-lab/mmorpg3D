@@ -59,6 +59,7 @@ var _mob_nameplates: Dictionary = {}
 var _npc_nameplates: Dictionary = {}
 var _target_poses: Dictionary = {}
 var _animation_positions: Dictionary = {}
+var _character_animators: Dictionary = {}
 
 
 ## Connects the manager to the scene and to the game data.
@@ -208,7 +209,7 @@ func ensure_player_view(peer_id: int) -> void:
 	if use_glb and animation_player != null:
 		var animator: RefCounted = CharacterAnimatorType.new()
 		if bool(animator.call("setup", animation_player)):
-			player_view.set_meta("animator", animator)
+			_character_animators["player_%d" % peer_id] = animator
 		else:
 			push_warning(
 				"Character model has no recognized animation clips: %s"
@@ -315,6 +316,7 @@ func remove_player_view(peer_id: int) -> void:
 	player_views.erase(peer_id)
 	_player_names.erase(peer_id)
 	_animation_positions.erase(peer_id)
+	_character_animators.erase("player_%d" % peer_id)
 	clear_entity_target("player_%d" % peer_id)
 	_previous_health.erase("player_%d" % peer_id)
 
@@ -366,23 +368,23 @@ func update_character_animations(delta: float) -> void:
 		return
 	for peer_id: Variant in player_views:
 		var player_view: Node3D = player_views[peer_id]
-		if not player_view.has_meta("animator"):
+		var entity_key: String = "player_%d" % int(peer_id)
+		var animator: Variant = _character_animators.get(entity_key)
+		if animator == null:
 			continue
 		var previous_position: Vector3 = _animation_positions.get(
 			peer_id,
 			player_view.global_position,
 		)
 		var speed: float = previous_position.distance_to(player_view.global_position) / delta
-		var animator: RefCounted = player_view.get_meta("animator")
 		animator.call("update_movement", speed)
 		_animation_positions[peer_id] = player_view.global_position
 
 
 func play_player_animation(peer_id: int, state: String) -> void:
-	var player_view: Node3D = player_views.get(peer_id)
-	if player_view == null or not player_view.has_meta("animator"):
+	var animator: Variant = _character_animators.get("player_%d" % peer_id)
+	if animator == null:
 		return
-	var animator: RefCounted = player_view.get_meta("animator")
 	match state:
 		"attack":
 			animator.call("play_attack")
@@ -623,7 +625,7 @@ func _show_change(key: String, health: float, view: Node3D) -> void:
 	_previous_health[key] = health
 	if view == null:
 		return
-	var animator: Variant = view.get_meta("animator", null)
+	var animator: Variant = _character_animators.get(key)
 	if previous <= 0.0:
 		if health > 0.0 and animator != null:
 			animator.call("reset_alive")
