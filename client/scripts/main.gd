@@ -500,6 +500,7 @@ func _process(_delta: float) -> void:
 	if _entity_views != null:
 		_entity_views.call("update_target_position")
 		_entity_views.call("interpolate_entities", _delta)
+		_entity_views.call("update_character_animations", _delta)
 	_update_camera(_delta)
 	_update_move_marker()
 	_update_pointer_hover()
@@ -534,6 +535,7 @@ func _on_ability_cast_completed(
 	var mob_definition: Dictionary = _mob_definition(mob_id)
 	var mob_name: String = tr(mob_definition.get("name_key", "combat_unknown_target"))
 	if accepted:
+		_entity_views.call("play_player_animation", _local_player_id, "attack")
 		_set_status_message(tr("combat_cast_success") % [
 			mob_name,
 			int(health),

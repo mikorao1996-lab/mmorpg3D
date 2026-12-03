@@ -32,6 +32,9 @@ const SnapshotSizeTest: GDScript = preload("res://tests/unit/snapshot_size_test.
 const CharacterMeshBuilderTest: GDScript = preload(
 	"res://tests/unit/character_mesh_builder_test.gd"
 )
+const CharacterAnimatorTest: GDScript = preload(
+	"res://tests/unit/character_animator_test.gd"
+)
 
 
 func _initialize() -> void:
@@ -123,6 +126,9 @@ func _initialize() -> void:
 		quit(1)
 		return
 	if not CharacterMeshBuilderTest.new().run():
+		quit(1)
+		return
+	if not CharacterAnimatorTest.new(root).run():
 		quit(1)
 		return
 	print("UNIT_TESTS_OK")

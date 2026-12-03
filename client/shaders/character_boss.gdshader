@@ -13,9 +13,10 @@ void fragment() {
 	float pulse = sin(TIME * emission_speed) * 0.5 + 0.5;
 	float rim = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), rim_power);
 
-	ALBEDO = mix(body_color, vec3(1.0, 0.42, 0.3), flash);
+	ALBEDO = body_color;
 	EMISSION = emission_color * emission_strength * (0.5 + 0.5 * pulse)
-		+ rim_color * rim * 0.6;
+		+ rim_color * rim * 0.6
+		+ vec3(1.0, 0.42, 0.3) * flash * 1.5;
 	ROUGHNESS = 0.45;
 	METALLIC = 0.15;
 	SPECULAR = 0.55;

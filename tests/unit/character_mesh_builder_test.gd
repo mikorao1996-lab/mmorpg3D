@@ -44,6 +44,36 @@ func run() -> bool:
 	if not _has_expected_parts(boss, 2):
 		parent.free()
 		return false
+	var fallback: Dictionary = CharacterMeshBuilderType.build_glb_character(
+		parent,
+		"res://assets/characters/missing_test_model.glb",
+		Color.BLUE,
+		false,
+		CharacterMeshBuilderType.Quality.LOW,
+	)
+	if not _has_expected_parts(fallback, 2):
+		parent.free()
+		return false
+	if fallback["skeleton"] != null or fallback["animation_player"] != null:
+		push_error("A procedural GLB fallback returned animation resources")
+		parent.free()
+		return false
+	var loaded: Dictionary = CharacterMeshBuilderType.build_glb_character(
+		parent,
+		"res://tests/fixtures/character_model_fixture.tscn",
+		Color.BLUE,
+		false,
+		CharacterMeshBuilderType.Quality.MEDIUM,
+	)
+	if loaded["skeleton"] == null or loaded["animation_player"] == null:
+		push_error("The GLB loader did not return the model's animation nodes")
+		parent.free()
+		return false
+	var loaded_visual: MeshInstance3D = loaded["root"].get_node("Visual")
+	if loaded_visual.material_override != loaded["material"]:
+		push_error("The GLB loader did not apply the character material")
+		parent.free()
+		return false
 	if (boss["material"] as ShaderMaterial).shader \
 			!= load("res://client/shaders/character_boss.gdshader"):
 		push_error("A boss did not receive the boss shader")

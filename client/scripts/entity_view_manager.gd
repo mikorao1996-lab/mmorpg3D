@@ -12,7 +12,10 @@ extends RefCounted
 const PlayerBodyAdapterType: GDScript = preload("res://client/scripts/player_body_adapter.gd")
 const EntityVisualEffectsType: GDScript = preload("res://client/scripts/entity_visual_effects.gd")
 const CharacterMeshBuilderType: GDScript = preload("res://client/scripts/character_mesh_builder.gd")
+const CharacterAnimatorType: GDScript = preload("res://client/scripts/character_animator.gd")
 const GraphicsQualityType: GDScript = preload("res://client/scripts/graphics_quality.gd")
+
+const CHARACTER_GLB_PATH: String = "res://assets/characters/base_character.glb"
 
 const NAMEPLATE_WIDTH: float = 1.1
 const NAMEPLATE_HEIGHT: float = 0.11
@@ -55,6 +58,7 @@ var _party_members: Dictionary = {}
 var _mob_nameplates: Dictionary = {}
 var _npc_nameplates: Dictionary = {}
 var _target_poses: Dictionary = {}
+var _animation_positions: Dictionary = {}
 
 
 ## Connects the manager to the scene and to the game data.
@@ -163,14 +167,32 @@ func ensure_player_view(peer_id: int) -> void:
 	player_view.collision_mask = 0
 	var body_height: float = float(_config["player_visual_height"])
 	var body_radius: float = float(_config["player_visual_radius"])
-	var built: Dictionary = CharacterMeshBuilderType.build_character(
-		player_view,
-		Color(0.25, 0.52, 0.88),
-		false,
-		_quality,
-		body_height,
-		body_radius,
+	var built: Dictionary
+	var animation_player: AnimationPlayer = null
+	var use_glb: bool = (
+		_quality >= CharacterMeshBuilderType.Quality.MEDIUM
+		and ResourceLoader.exists(CHARACTER_GLB_PATH)
 	)
+	if use_glb:
+		built = CharacterMeshBuilderType.build_glb_character(
+			player_view,
+			CHARACTER_GLB_PATH,
+			Color(0.25, 0.52, 0.88),
+			false,
+			_quality,
+			body_height,
+			body_radius,
+		)
+		animation_player = built["animation_player"]
+	else:
+		built = CharacterMeshBuilderType.build_character(
+			player_view,
+			Color(0.25, 0.52, 0.88),
+			false,
+			_quality,
+			body_height,
+			body_radius,
+		)
 	player_view.set_meta("character_material", built["material"])
 	var collision_shape: CollisionShape3D = CollisionShape3D.new()
 	var capsule_shape: CapsuleShape3D = CapsuleShape3D.new()
@@ -183,6 +205,17 @@ func ensure_player_view(peer_id: int) -> void:
 	player_view.build_nameplate(body_height + 0.45)
 	_root.add_child(player_view)
 	player_views[peer_id] = player_view
+	if use_glb and animation_player != null:
+		var animator: RefCounted = CharacterAnimatorType.new()
+		if bool(animator.call("setup", animation_player)):
+			player_view.set_meta("animator", animator)
+		else:
+			push_warning(
+				"Character model has no recognized animation clips: %s"
+				% CHARACTER_GLB_PATH
+			)
+	elif use_glb:
+		push_warning("Character model has no AnimationPlayer: %s" % CHARACTER_GLB_PATH)
 	set_player_color(peer_id, Color(0.25, 0.7, 0.95))
 
 
@@ -281,6 +314,7 @@ func remove_player_view(peer_id: int) -> void:
 	player_view.queue_free()
 	player_views.erase(peer_id)
 	_player_names.erase(peer_id)
+	_animation_positions.erase(peer_id)
 	clear_entity_target("player_%d" % peer_id)
 	_previous_health.erase("player_%d" % peer_id)
 
@@ -325,6 +359,33 @@ func set_player_color(peer_id: int, color: Color) -> void:
 	var material: ShaderMaterial = player_view.get_meta("character_material", null)
 	if material != null:
 		material.set_shader_parameter("body_color", Vector3(color.r, color.g, color.b))
+
+
+func update_character_animations(delta: float) -> void:
+	if delta <= 0.0 or not is_finite(delta):
+		return
+	for peer_id: Variant in player_views:
+		var player_view: Node3D = player_views[peer_id]
+		if not player_view.has_meta("animator"):
+			continue
+		var previous_position: Vector3 = _animation_positions.get(
+			peer_id,
+			player_view.global_position,
+		)
+		var speed: float = previous_position.distance_to(player_view.global_position) / delta
+		var animator: RefCounted = player_view.get_meta("animator")
+		animator.call("update_movement", speed)
+		_animation_positions[peer_id] = player_view.global_position
+
+
+func play_player_animation(peer_id: int, state: String) -> void:
+	var player_view: Node3D = player_views.get(peer_id)
+	if player_view == null or not player_view.has_meta("animator"):
+		return
+	var animator: RefCounted = player_view.get_meta("animator")
+	match state:
+		"attack":
+			animator.call("play_attack")
 
 
 ## Remembers the name of a player.
@@ -560,8 +621,15 @@ func flash_damaged_entities(
 func _show_change(key: String, health: float, view: Node3D) -> void:
 	var previous: float = float(_previous_health.get(key, health))
 	_previous_health[key] = health
-	if previous <= 0.0 or view == null:
+	if view == null:
 		return
+	var animator: Variant = view.get_meta("animator", null)
+	if previous <= 0.0:
+		if health > 0.0 and animator != null:
+			animator.call("reset_alive")
+		return
+	if health <= 0.0 and animator != null:
+		animator.call("play_death")
 	var difference: int = int(round(abs(health - previous)))
 	if difference <= 0:
 		return
@@ -574,6 +642,8 @@ func _show_change(key: String, health: float, view: Node3D) -> void:
 	)
 	if kind != "damage":
 		return
+	if health > 0.0 and animator != null:
+		animator.call("play_hit")
 	var material: Material = view.get_meta("character_material", null)
 	if material == null:
 		return

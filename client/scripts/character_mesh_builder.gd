@@ -99,6 +99,110 @@ static func build_character(
 	return {"root": root, "material": material}
 
 
+static func build_glb_character(
+	parent: Node3D,
+	glb_path: String,
+	body_color: Color,
+	is_boss: bool = false,
+	quality: int = Quality.MEDIUM,
+	body_height: float = 1.6,
+	body_radius: float = 0.4,
+) -> Dictionary:
+	if not ResourceLoader.exists(glb_path):
+		push_warning("Character model not found at %s; using procedural mesh" % glb_path)
+		return _build_glb_fallback(
+			parent,
+			body_color,
+			is_boss,
+			quality,
+			body_height,
+			body_radius,
+		)
+
+	var packed_scene: PackedScene = ResourceLoader.load(glb_path) as PackedScene
+	if packed_scene == null:
+		push_warning("Could not load character model at %s; using procedural mesh" % glb_path)
+		return _build_glb_fallback(
+			parent,
+			body_color,
+			is_boss,
+			quality,
+			body_height,
+			body_radius,
+		)
+
+	var instance: Node = packed_scene.instantiate()
+	if not instance is Node3D:
+		push_warning("Character model root at %s is not Node3D; using procedural mesh" % glb_path)
+		instance.free()
+		return _build_glb_fallback(
+			parent,
+			body_color,
+			is_boss,
+			quality,
+			body_height,
+			body_radius,
+		)
+
+	var root: Node3D = instance
+	root.name = "CharacterGLB"
+	var material: ShaderMaterial = ShaderMaterial.new()
+	material.shader = BossShaderType if is_boss else ToonShaderType
+	material.set_shader_parameter(
+		"body_color",
+		Vector3(body_color.r, body_color.g, body_color.b),
+	)
+
+	var skeleton: Skeleton3D = null
+	var animation_player: AnimationPlayer = null
+	for child: Node in _collect_descendants(root):
+		if child is MeshInstance3D:
+			var mesh_instance: MeshInstance3D = child
+			mesh_instance.material_override = material
+			mesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		elif child is Skeleton3D and skeleton == null:
+			skeleton = child
+		elif child is AnimationPlayer and animation_player == null:
+			animation_player = child
+
+	if parent != null:
+		parent.add_child(root)
+	return {
+		"root": root,
+		"material": material,
+		"skeleton": skeleton,
+		"animation_player": animation_player,
+	}
+
+
+static func _build_glb_fallback(
+	parent: Node3D,
+	body_color: Color,
+	is_boss: bool,
+	quality: int,
+	body_height: float,
+	body_radius: float,
+) -> Dictionary:
+	var fallback: Dictionary = build_character(
+		parent,
+		body_color,
+		is_boss,
+		quality,
+		body_height,
+		body_radius,
+	)
+	fallback["skeleton"] = null
+	fallback["animation_player"] = null
+	return fallback
+
+
+static func _collect_descendants(node: Node) -> Array[Node]:
+	var result: Array[Node] = [node]
+	for child: Node in node.get_children():
+		result.append_array(_collect_descendants(child))
+	return result
+
+
 static func _make_cylinder(
 	radius: float,
 	height: float,

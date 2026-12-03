@@ -14,8 +14,8 @@ void fragment() {
 	float rim = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), rim_power);
 	vec3 rim_light = rim_color * rim * rim_strength;
 
-	ALBEDO = mix(body_color, vec3(1.0, 0.42, 0.3), flash);
-	EMISSION = rim_light;
+	ALBEDO = body_color;
+	EMISSION = rim_light + vec3(1.0, 0.42, 0.3) * flash * 1.5;
 	ROUGHNESS = 0.68;
 	METALLIC = 0.0;
 	SPECULAR = 0.3;

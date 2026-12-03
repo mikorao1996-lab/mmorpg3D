@@ -27,6 +27,13 @@ The client uses procedural character meshes with toon shading and automatically
 selects LOW, MEDIUM, or HIGH graphics quality based on the graphics adapter.
 Set `mmorpg3d/graphics/quality` in `project.godot` to `"low"`, `"medium"`,
 `"high"`, or `"auto"` to override the automatic selection.
+To use an animated Quaternius character, place a Godot-importable glTF file at
+`assets/characters/base_character.glb`; without it, the client uses the
+procedural model. The model file must include an `AnimationPlayer` with
+recognized animation clips; separate animation-library files need to be
+retargeted and combined with the model first. The [Universal Base Characters](https://quaternius.com/packs/universalbasecharacters.html)
+and [Universal Animation Library](https://quaternius.com/packs/universalanimationlibrary.html)
+are CC0.
 
 ## Headless server
 
