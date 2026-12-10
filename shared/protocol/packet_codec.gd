@@ -3,6 +3,21 @@ extends RefCounted
 
 const ProtocolConstantsType: GDScript = preload("res://shared/protocol/protocol_constants.gd")
 
+## The largest number of the sequence of a connection.
+const MAX_SEQUENCE: int = 2147483647
+
+
+## Returns the next number of the sequence of a connection.
+##
+## The number grows by one for every packet and stays inside the positive
+## range of the envelope. The counter is not a replay protection: it only
+## tells the two sides how many packets they have exchanged.
+static func next_sequence(current: int) -> int:
+	var next_value: int = current + 1
+	if next_value > MAX_SEQUENCE:
+		next_value = 1
+	return next_value
+
 
 static func encode(opcode: int, payload: Dictionary = {}, sequence: int = 0) -> PackedByteArray:
 	var envelope: Dictionary = {

@@ -15,6 +15,12 @@ const PACKET_FLAG_RELIABLE: int = 1
 const PACKET_FLAG_UNRELIABLE: int = 0
 const HANDSHAKE_TIMEOUT_SECONDS: float = 10.0
 const MAX_REQUESTS_PER_SECOND: int = 20
+## The interval between two keepalives of a client.
+##
+## The client sends a keepalive to show that the connection is alive, and
+## the server answers with an acknowledgement. The interval stays inside
+## the timeout of the transport and far below the rate limit of the server.
+const KEEPALIVE_INTERVAL_SECONDS: float = 2.0
 const SERVER_PORT: int = 7788
 const DEFAULT_SERVER_ADDRESS: String = "127.0.0.1"
 const OPCODE_HELLO: int = 1

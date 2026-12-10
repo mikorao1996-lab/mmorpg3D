@@ -48,4 +48,25 @@ func run() -> bool:
 		push_error("Large world snapshot lost entities during the round trip")
 		return false
 
+	# The sequence counts the packets of a connection, so it grows by one for
+	# every packet and stays inside the positive range of the envelope.
+	if PacketCodecType.next_sequence(0) != 1:
+		push_error("The sequence did not start at one")
+		return false
+	if PacketCodecType.next_sequence(41) != 42:
+		push_error("The sequence did not grow by one")
+		return false
+	if PacketCodecType.next_sequence(PacketCodecType.MAX_SEQUENCE) != 1:
+		push_error("The sequence did not wrap around")
+		return false
+	var sequenced_packet: PackedByteArray = PacketCodecType.encode(
+		ProtocolConstantsType.OPCODE_HELLO,
+		{"protocol": ProtocolConstantsType.PROTOCOL_VERSION},
+		7,
+	)
+	var sequenced_envelope: Dictionary = PacketCodecType.decode(sequenced_packet)
+	if sequenced_envelope.is_empty() or int(sequenced_envelope["sequence"]) != 7:
+		push_error("The sequence did not survive the codec round trip")
+		return false
+
 	return true

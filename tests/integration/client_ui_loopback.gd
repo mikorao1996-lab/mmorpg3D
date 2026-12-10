@@ -20,6 +20,7 @@ var use_request_rejected: bool = false
 var input_stage: int = 0
 var camera_distance_before: float = 0.0
 var mouse_stage_time: float = 0.0
+var _zone_ids: Array = []
 
 const TEST_PORT: int = 7791
 const DUMMY_MOB_ID: String = "test_dummy"
@@ -47,6 +48,10 @@ func _ready() -> void:
 	dummy_mob["loot_item_ids"] = []
 	dummy_mob["loot_chances"] = []
 	game_data_registry["mobs"][DUMMY_MOB_ID] = dummy_mob
+	# The content of a zone comes from the configuration, so the dummy has to
+	# belong to the zone of the test as well.
+	var starter_zone: Dictionary = simulation_config["zones"]["starter"]
+	(starter_zone["mob_types"] as Array).append(DUMMY_MOB_ID)
 	game_data_registry["mobs"]["training_slime"]["health"] = 1.0
 	game_data_registry["mobs"]["training_slime"]["aggro_range"] = 0.0
 	# The slime is placed next to the spawn point, so the cast is in range.
@@ -71,6 +76,8 @@ func _ready() -> void:
 	listener.equip_item_requested.connect(_on_equip_item_requested)
 	listener.unequip_item_requested.connect(_on_unequip_item_requested)
 	listener.use_item_requested.connect(_on_use_item_requested)
+	listener.zone_transfer_requested.connect(_on_zone_transfer_requested)
+	_zone_ids = simulation_config.get("zone_ids", [])
 
 	client_scene = load("res://client/scenes/main.tscn").instantiate()
 	OS.set_environment("MMORPG3D_SERVER_PORT", str(TEST_PORT))
@@ -114,23 +121,28 @@ func _process(delta: float) -> void:
 		_check_input_separation()
 	elif loot_granted and input_stage >= 4 and input_stage < 9:
 		_check_mouse_controls()
+	elif loot_granted and input_stage == 9:
+		_check_zone_panel()
+	elif loot_granted and input_stage == 10:
+		_check_zone_travel()
 
 	if (
 		panel_showed_inventory
 		and use_request_rejected
-		and input_stage >= 9
+		and input_stage >= 11
 	):
 		print("CLIENT_UI_LOOPBACK_OK")
 		get_tree().quit(0)
-	elif elapsed_seconds > 8.0:
+	elif elapsed_seconds > 12.0:
 		var equipment_rows: VBoxContainer = panel.get_node("PanelRoot/EquipmentRows")
 		var inventory_rows: VBoxContainer = panel.get_node(
 			"PanelRoot/InventoryScroll/InventoryRows"
 		)
 		print(
-			"CLIENT_UI_STATE peer=%d loot=%s gear_rows=%d inventory_rows=%s rejected=%s status=%s"
+			"CLIENT_UI_STATE peer=%d stage=%d loot=%s gear_rows=%d inventory_rows=%s rejected=%s status=%s"
 			% [
 				authenticated_peer_id,
+				input_stage,
 				loot_granted,
 				equipment_rows.get_child_count(),
 				inventory_rows.get_child_count(),
@@ -174,6 +186,10 @@ func _check_panel_state() -> bool:
 
 
 func _check_use_request() -> void:
+	if use_request_rejected:
+		# The server already refused the use of the item, so the button is not
+		# pressed again.
+		return
 	var inventory_rows: VBoxContainer = panel.get_node(
 		"PanelRoot/InventoryScroll/InventoryRows"
 	)
@@ -308,6 +324,40 @@ func _check_mouse_controls() -> void:
 			input_stage = 9
 
 
+## Checks the zone panel of the client.
+##
+## The panel has to list every zone of the world, and a button of the panel
+## has to ask the server to move the player into that zone.
+func _check_zone_panel() -> void:
+	var zone_panel: PanelContainer = client_scene.get_node("ZoneCanvas/ZonePanel")
+	if zone_panel == null:
+		push_error("The client has no zone panel")
+		get_tree().quit(1)
+		return
+	var zone_rows: VBoxContainer = zone_panel.get_node("ZoneRoot/ZoneRows")
+	if zone_rows.get_child_count() != _zone_ids.size():
+		push_error("The zone panel does not list every zone of the world")
+		get_tree().quit(1)
+		return
+	var dungeon_button: Button = null
+	for child: Node in zone_rows.get_children():
+		if child is Button and child.name == "ZoneButton_dungeon":
+			dungeon_button = child
+	if dungeon_button == null:
+		push_error("The zone panel does not offer the dungeon")
+		get_tree().quit(1)
+		return
+	input_stage = 10
+	dungeon_button.emit_signal("pressed")
+
+
+## Waits for the answer of the server to the travel request.
+func _check_zone_travel() -> void:
+	if str(client_scene.get("_current_zone_id")) != "dungeon":
+		return
+	input_stage = 11
+
+
 ## Sends a button of the mouse to the client.
 func _push_click(position: Vector2, pressed: bool) -> void:
 	var event: InputEventMouseButton = InputEventMouseButton.new()
@@ -336,6 +386,13 @@ func _push_key(keycode: int) -> void:
 	event.physical_keycode = keycode
 	event.pressed = true
 	get_viewport().push_input(event, true)
+
+
+## Moves the player into the zone the client asked for.
+func _on_zone_transfer_requested(peer_id: int, zone_id: String) -> void:
+	var accepted: bool = server_world.move_player_to_zone(peer_id, zone_id)
+	var reason: String = "" if accepted else "unknown_zone"
+	listener.send_zone_transfer_result(peer_id, zone_id, accepted, reason)
 
 
 func _on_movement_intent(peer_id: int, input_direction: Vector2) -> void:

@@ -100,6 +100,7 @@ func handle_packet(peer_id: int, channel: int, packet: PackedByteArray) -> void:
 		handle_hello(session, peer_id, payload)
 	elif opcode == ProtocolConstantsType.OPCODE_KEEPALIVE:
 		if session.authenticated:
+			session.keepalives_received += 1
 			session.send(ProtocolConstantsType.OPCODE_KEEPALIVE_ACK)
 		else:
 			push_warning("Keepalive before authentication from peer %d" % peer_id)

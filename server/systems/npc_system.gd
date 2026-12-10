@@ -14,9 +14,15 @@ const ACTIONS: PackedStringArray = [ACTION_TALK, ACTION_ACCEPT, ACTION_TURN_IN]
 
 
 ## Builds the zone-local NPC states from the registry definitions.
-static func build_states(npc_definitions: Dictionary) -> Dictionary:
+##
+## The zone decides which NPCs it holds, so only the listed NPCs are
+## built. A zone without NPCs is a zone without anyone to talk to.
+static func build_states(npc_definitions: Dictionary, npc_ids: Array) -> Dictionary:
 	var states: Dictionary = {}
-	for npc_id: String in npc_definitions:
+	for npc_id: String in npc_ids:
+		if not npc_definitions.has(npc_id):
+			push_error("Zone refers to unknown NPC %s" % npc_id)
+			continue
 		var definition: Dictionary = npc_definitions[npc_id]
 		var spawn_position: Array = definition["spawn_position"]
 		states[npc_id] = {

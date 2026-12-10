@@ -21,6 +21,7 @@ const MouseNavigationType: GDScript = preload("res://client/scripts/mouse_naviga
 @onready var npc_dialog_panel: PanelContainer = $QuestCanvas/NpcDialogPanel
 @onready var quest_tracker_panel: PanelContainer = $QuestCanvas/QuestTrackerPanel
 @onready var chat_panel: PanelContainer = $ChatCanvas/ChatPanel
+@onready var zone_panel: PanelContainer = $ZoneCanvas/ZonePanel
 @onready var hud: HudController = $HudCanvas/Hud
 
 var _simulation_config: Dictionary = {}
@@ -51,6 +52,8 @@ var _world_builder: RefCounted = null
 var _target_mob_id: String = ""
 var _inventory_key_down: bool = false
 var _chat_key_down: bool = false
+var _zone_key_down: bool = false
+var _current_zone_id: String = ""
 var _slash_key_down: bool = false
 var _heavy_strike_key_down: bool = false
 var _guard_break_key_down: bool = false
@@ -123,6 +126,8 @@ func _ready() -> void:
 	npc_dialog_panel.trade_requested.connect(_on_trade_requested)
 	quest_tracker_panel.setup(_game_data_registry["items"], _game_data_registry["mobs"])
 	chat_panel.setup(_simulation_config)
+	zone_panel.setup(_simulation_config)
+	zone_panel.zone_selected.connect(_on_zone_selected)
 	chat_panel.chat_message_requested.connect(_on_chat_message_requested)
 	chat_panel.party_invite_requested.connect(_on_party_invite_requested)
 	chat_panel.party_invite_responded.connect(_on_party_invite_responded)
@@ -141,6 +146,7 @@ func _ready() -> void:
 	_client_net.trade_completed.connect(_on_trade_completed)
 	_client_net.chat_message_received.connect(_on_chat_message_received)
 	_client_net.party_result_received.connect(_on_party_result_received)
+	_client_net.zone_transfer_completed.connect(_on_zone_transfer_completed)
 
 	var error: Error = _client_net.connect_to_server(_server_address, _server_port)
 	if error != OK:
@@ -183,6 +189,7 @@ func _build_interface() -> void:
 	npc_dialog_panel.theme = theme
 	quest_tracker_panel.theme = theme
 	chat_panel.theme = theme
+	zone_panel.theme = theme
 	hud.theme = theme
 
 	_entity_views = EntityViewManagerType.new()
@@ -376,6 +383,10 @@ func _physics_process(delta: float) -> void:
 	if chat_key_pressed and not _chat_key_down:
 		_toggle_chat_panel()
 	_chat_key_down = chat_key_pressed
+	var zone_key_pressed: bool = Input.is_key_pressed(KEY_Z)
+	if zone_key_pressed and not _zone_key_down:
+		_toggle_zone_panel()
+	_zone_key_down = zone_key_pressed
 
 
 ## Handles the input that the interface did not take.
@@ -454,6 +465,7 @@ func _interface_panels() -> Array[Control]:
 	panels.append(chat_panel)
 	panels.append(npc_dialog_panel)
 	panels.append(quest_tracker_panel)
+	panels.append(zone_panel)
 	return panels
 
 
@@ -585,6 +597,10 @@ func _on_world_snapshot(snapshot: Dictionary) -> void:
 	if not bool(parsed["ok"]):
 		push_warning("Rejected world snapshot: %s" % str(parsed["error"]))
 		return
+	var zone_id: String = str(snapshot.get("zone_id", ""))
+	if not zone_id.is_empty() and zone_id != _current_zone_id:
+		_current_zone_id = zone_id
+		zone_panel.set_current_zone(zone_id)
 	var positions: Dictionary = parsed["positions"]
 	var player_health_states: Dictionary = parsed["player_health_states"]
 	var new_mob_states: Dictionary = parsed["mob_states"]
@@ -783,6 +799,32 @@ func _toggle_inventory_panel() -> void:
 ## Toggles the chat panel.
 func _toggle_chat_panel() -> void:
 	chat_panel.visible = not chat_panel.visible
+
+
+## Toggles the zone panel.
+func _toggle_zone_panel() -> void:
+	zone_panel.visible = not zone_panel.visible
+
+
+## Asks the server to move the player to another zone.
+##
+## The server decides whether the transfer is allowed, so the panel only
+## sends the request and waits for the answer.
+func _on_zone_selected(zone_id: String) -> void:
+	var error: Error = _client_net.request_zone_transfer(zone_id)
+	if error != OK:
+		push_warning("Could not request zone transfer: %s" % error)
+		zone_panel.set_status(tr("zone_transfer_failed") % tr("zone_reason_not_connected"))
+
+
+## Shows the answer of the server to a transfer request.
+func _on_zone_transfer_completed(zone_id: String, accepted: bool, reason: String) -> void:
+	if not accepted:
+		zone_panel.set_status(tr("zone_transfer_failed") % tr("zone_reason_" + reason))
+		return
+	_current_zone_id = zone_id
+	zone_panel.set_current_zone(zone_id)
+	zone_panel.set_status(tr("zone_transfer_success") % zone_panel.get_zone_name(zone_id))
 
 
 func _update_inventory_panel() -> void:

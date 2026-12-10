@@ -90,6 +90,8 @@ var _hello_sent: bool = false
 var _server_address: String = ""
 var _server_port: int = ProtocolConstantsType.SERVER_PORT
 var _identity_recoveries: int = 0
+var _sequence: int = 0
+var _keepalive_accumulator: float = 0.0
 
 
 func connect_to_server(address: String, port: int = ProtocolConstantsType.SERVER_PORT) -> Error:
@@ -121,7 +123,7 @@ func disconnect_from_server() -> void:
 	_hello_sent = false
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	if peer == null:
 		return
 	peer.poll()
@@ -137,6 +139,8 @@ func _process(_delta: float) -> void:
 		_transport_connected = false
 		is_connected = false
 		disconnected.emit()
+
+	_send_keepalive_if_due(delta)
 
 	while peer.get_available_packet_count() > 0:
 		var channel: int = peer.get_packet_channel()
@@ -462,6 +466,23 @@ func send_keepalive() -> Error:
 	return send_packet(ProtocolConstantsType.OPCODE_KEEPALIVE)
 
 
+## Sends a keepalive when the interval has passed.
+##
+## The keepalive shows the server that the connection is alive, and the
+## answer of the server keeps the transport from timing the connection out.
+func _send_keepalive_if_due(delta: float) -> void:
+	if not is_connected:
+		_keepalive_accumulator = 0.0
+		return
+	_keepalive_accumulator += delta
+	if _keepalive_accumulator < ProtocolConstantsType.KEEPALIVE_INTERVAL_SECONDS:
+		return
+	_keepalive_accumulator = 0.0
+	var keepalive_error: Error = send_keepalive()
+	if keepalive_error != OK:
+		push_warning("Could not send keepalive: %s" % keepalive_error)
+
+
 func send_movement_intent(input_direction: Vector2) -> Error:
 	if not is_connected:
 		return ERR_UNCONFIGURED
@@ -631,17 +652,29 @@ func _store_issued_identity(payload: Dictionary) -> void:
 func send_packet(opcode: int, payload: Dictionary = {}) -> Error:
 	if peer == null:
 		return ERR_UNCONFIGURED
-	var packet: PackedByteArray = PacketCodecType.encode(opcode, payload)
+	var sequence: int = PacketCodecType.next_sequence(_sequence)
+	var packet: PackedByteArray = PacketCodecType.encode(opcode, payload, sequence)
 	if packet.is_empty():
 		return ERR_INVALID_DATA
 	var server_peer: ENetPacketPeer = peer.get_peer(1)
 	if server_peer == null:
 		return ERR_UNAVAILABLE
-	return server_peer.send(
+	var send_error: Error = server_peer.send(
 		ProtocolConstantsType.to_transport_channel(ProtocolConstantsType.EVENT_CHANNEL),
 		packet,
 		ProtocolConstantsType.PACKET_FLAG_RELIABLE,
 	)
+	if send_error == OK:
+		_sequence = sequence
+	return send_error
+
+
+## Returns the number of the last packet this client has sent.
+##
+## The number grows with every packet, so the two sides can tell how many
+## packets they have exchanged.
+func get_sequence() -> int:
+	return _sequence
 
 
 func _is_number(value: Variant) -> bool:

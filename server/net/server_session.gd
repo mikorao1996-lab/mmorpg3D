@@ -10,6 +10,8 @@ var character_id: String = ""
 var connected_at_ms: int = Time.get_ticks_msec()
 var rate_window_started_ms: int = connected_at_ms
 var requests_in_window: int = 0
+var keepalives_received: int = 0
+var _sequence: int = 0
 
 
 func _init(packet_peer: ENetPacketPeer) -> void:
@@ -44,11 +46,23 @@ func send(
 	var flags: int = ProtocolConstantsType.PACKET_FLAG_UNRELIABLE
 	if protocol_channel == ProtocolConstantsType.EVENT_CHANNEL:
 		flags = ProtocolConstantsType.PACKET_FLAG_RELIABLE
-	var packet: PackedByteArray = PacketCodecType.encode(opcode, payload)
+	var sequence: int = PacketCodecType.next_sequence(_sequence)
+	var packet: PackedByteArray = PacketCodecType.encode(opcode, payload, sequence)
 	if packet.is_empty():
 		return ERR_INVALID_DATA
-	return peer.send(
+	var send_error: Error = peer.send(
 		ProtocolConstantsType.to_transport_channel(protocol_channel),
 		packet,
 		flags,
 	)
+	if send_error == OK:
+		_sequence = sequence
+	return send_error
+
+
+## Returns the number of the last packet this session has sent.
+##
+## The number grows with every packet, so the two sides can tell how many
+## packets they have exchanged.
+func get_sequence() -> int:
+	return _sequence

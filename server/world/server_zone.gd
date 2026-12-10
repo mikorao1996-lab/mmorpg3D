@@ -2,7 +2,7 @@ class_name ServerZone
 extends RefCounted
 
 const MovementSimulationType: GDScript = preload("res://shared/sim/movement_simulation.gd")
-const GameDataRegistryType: GDScript = preload("res://shared/data/game_data_registry.gd")
+const ZoneContentType: GDScript = preload("res://shared/data/zone_content.gd")
 const InventoryComponentType: GDScript = preload("res://server/systems/inventory_component.gd")
 const EquipmentComponentType: GDScript = preload("res://server/systems/equipment_component.gd")
 const EquipmentSystemType: GDScript = preload("res://server/systems/equipment_system.gd")
@@ -36,6 +36,7 @@ var _item_definitions: Dictionary = {}
 var _progression_definitions: Dictionary = {}
 var _quest_definitions: Dictionary = {}
 var _npc_definitions: Dictionary = {}
+var _zone_definition: Dictionary = {}
 var _vendor_definitions: Dictionary = {}
 var _starting_gold: int = 0
 var _mobs: Dictionary = {}
@@ -66,8 +67,15 @@ func _init(
 	_npc_definitions = game_data_registry["npcs"]
 	_vendor_definitions = game_data_registry["vendors"]
 	_starting_gold = int(config.get("starting_gold", 0))
-	_npcs = NpcSystemType.build_states(_npc_definitions)
-	for instance: Dictionary in GameDataRegistryType.build_mob_instances(_mob_definitions):
+	_zone_definition = ZoneContentType.get_zone_definition(config, configured_zone_id)
+	_npcs = NpcSystemType.build_states(
+		_npc_definitions,
+		ZoneContentType.build_npc_ids(_zone_definition),
+	)
+	for instance: Dictionary in ZoneContentType.build_mob_instances(
+		_zone_definition,
+		_mob_definitions,
+	):
 		var instance_id: String = str(instance["instance_id"])
 		var type_id: String = str(instance["type_id"])
 		var definition: Dictionary = _mob_definitions[type_id]

@@ -15,6 +15,27 @@ const QuestSystemType: GDScript = preload("res://server/systems/quest_system.gd"
 ## in one spot leaves a pile that grows without a bound. The snapshot keeps the
 ## nearest drops, so the packet keeps its size whatever happened on the ground.
 const MAX_DROPS_PER_SNAPSHOT: int = 128
+## The most mobs one snapshot carries.
+##
+## The mobs are filtered by the interest radius, but a zone can still hold
+## more mobs than a player has use for. The snapshot keeps the nearest
+## mobs, so the packet keeps its size whatever happened in the zone.
+const MAX_MOBS_PER_SNAPSHOT: int = 64
+## The most NPCs one snapshot carries.
+##
+## A zone holds few NPCs, but the cap keeps the packet bounded even when a
+## zone holds a whole settlement.
+const MAX_NPCS_PER_SNAPSHOT: int = 16
+
+
+## Orders the visible entities by their distance to the observer.
+##
+## The identifier breaks a tie, so the order of a snapshot does not depend
+## on the order the entities were collected in.
+static func _by_distance_then_id(left: Array, right: Array) -> bool:
+	if not is_equal_approx(float(left[0]), float(right[0])):
+		return float(left[0]) < float(right[0])
+	return str(left[1]) < str(right[1])
 
 
 ## Builds the snapshot for the observer.
@@ -22,6 +43,11 @@ const MAX_DROPS_PER_SNAPSHOT: int = 128
 ## `zone_data` carries the shared zone state: `players`, `mobs`,
 ## `mob_definitions`, `npcs`, `drops`, `interest_radius`, `quest_definitions`,
 ## and `zone_id`.
+##
+## Only the entities of the interest area reach the observer: the players,
+## the mobs, and the NPCs that stand inside of the radius. Every kind of
+## entity has its own cap, so a busy zone cannot grow the packet without
+## bound.
 static func build(
 	observer_id: int,
 	observer_state: Dictionary,
@@ -62,8 +88,27 @@ static func build(
 
 	var mob_ids: Array = mobs.keys()
 	mob_ids.sort()
-	var mob_states: Array = []
+	var visible_mobs: Array = []
 	for mob_id: String in mob_ids:
+		var mob_state: Dictionary = mobs[mob_id]
+		var mob_distance_squared: float = observer_position.distance_squared_to(
+			mob_state["position"]
+		)
+		if mob_distance_squared > interest_radius_squared:
+			continue
+		visible_mobs.append([mob_distance_squared, mob_id])
+	visible_mobs.sort_custom(
+		func(left: Array, right: Array) -> bool: return _by_distance_then_id(left, right)
+	)
+	var mob_count: int = mini(visible_mobs.size(), MAX_MOBS_PER_SNAPSHOT)
+	var visible_mob_ids: Array = []
+	for index: int in range(mob_count):
+		visible_mob_ids.append(str(visible_mobs[index][1]))
+	# The mobs of a snapshot keep the order of their identifiers, so the client
+	# always reads the same mobs in the same order.
+	visible_mob_ids.sort()
+	var mob_states: Array = []
+	for mob_id: String in visible_mob_ids:
 		var mob_state: Dictionary = mobs[mob_id]
 		var mob_definition: Dictionary = mob_definitions[mob_id]
 		mob_states.append([
@@ -75,8 +120,27 @@ static func build(
 
 	var npc_ids: Array = npcs.keys()
 	npc_ids.sort()
-	var npc_states: Array = []
+	var visible_npcs: Array = []
 	for npc_id: String in npc_ids:
+		var npc_state: Dictionary = npcs[npc_id]
+		var npc_distance_squared: float = observer_position.distance_squared_to(
+			npc_state["position"]
+		)
+		if npc_distance_squared > interest_radius_squared:
+			continue
+		visible_npcs.append([npc_distance_squared, npc_id])
+	visible_npcs.sort_custom(
+		func(left: Array, right: Array) -> bool: return _by_distance_then_id(left, right)
+	)
+	var npc_count: int = mini(visible_npcs.size(), MAX_NPCS_PER_SNAPSHOT)
+	var visible_npc_ids: Array = []
+	for index: int in range(npc_count):
+		visible_npc_ids.append(str(visible_npcs[index][1]))
+	# The NPCs of a snapshot keep the order of their identifiers, so the client
+	# always reads the same NPCs in the same order.
+	visible_npc_ids.sort()
+	var npc_states: Array = []
+	for npc_id: String in visible_npc_ids:
 		npc_states.append([
 			npc_id,
 			npcs[npc_id]["position"],

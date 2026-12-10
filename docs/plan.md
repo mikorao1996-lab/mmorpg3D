@@ -33,7 +33,7 @@
 - **Основа PostgreSQL-персистентности:** добавлены versioned migration, character repository для create/load/save и интеграционный тест миграции, повторного применения, round-trip, валидации и явного отказа без соединения с БД.
 - **Database startup:** сервер читает DB settings из окружения, применяет миграции до запуска ENet и завершается с ошибкой при отсутствующей конфигурации, недоступной БД или ошибке миграции.
 
-На Godot 4.7.2 проходят unit-тесты (`UNIT_TESTS_OK`) и восемь сетевых сценариев: `COMBAT_LOOPBACK_OK` (handshake, движение, зоны, бой, экипировка, использование расходников), `CLIENT_UI_LOOPBACK_OK` (снапшот доходит до панели инвентаря, запрос расходника уходит на сервер), `QUEST_LOOPBACK_OK` (полный цикл квеста: разговор → принятие → убийство цели → сдача с наградой), `TRADE_LOOPBACK_OK` (разговор с торговцем → покупка → экипировка → бонус, подделка торгового запроса отклоняется сервером), `CHAT_LOOPBACK_OK` (сообщение зоны, приглашение в группу, групповое сообщение и изоляция группы от не-участника), `LANDSCAPE_LOOPBACK_OK` (терраин, декорации, плашки, скрытие панелей), `HUB_CONTENT_LOOPBACK_OK` (разговор с NPC, квест, убийство моба, подбор лута, покупка у торговца, сообщение зоны и группа — двумя клиентами на реальной геометрии хаба) и `PERSISTENCE_LOOPBACK_OK` (идентичность персонажа, прогресс, выход, возврат с тем же секретом, отказ по чужому секрету). Windows- и Linux-проверки PostgreSQL-драйвера проходят (`POSTGRES_DRIVER_LOAD_OK`, `POSTGRES_DRIVER_SPIKE_OK`). Последняя ручная проверка подтвердила запуск Windows-клиента с Linux/WSL сервером по протоколу v5 и получение игровых snapshots; полный цикл по протоколу v9 теперь закрыт автоматическим сценарием хаба.
+На Godot 4.7.2 проходят unit-тесты (`UNIT_TESTS_OK`) и десять сетевых сценариев: `COMBAT_LOOPBACK_OK` (handshake, движение, зоны, бой, экипировка, использование расходников), `CLIENT_UI_LOOPBACK_OK` (снапшот доходит до панели инвентаря, запрос расходника уходит на сервер), `QUEST_LOOPBACK_OK` (полный цикл квеста: разговор → принятие → убийство цели → сдача с наградой), `TRADE_LOOPBACK_OK` (разговор с торговцем → покупка → экипировка → бонус, подделка торгового запроса отклоняется сервером), `CHAT_LOOPBACK_OK` (сообщение зоны, приглашение в группу, групповое сообщение и изоляция группы от не-участника), `LANDSCAPE_LOOPBACK_OK` (терраин, декорации, плашки, скрытие панелей), `HUB_CONTENT_LOOPBACK_OK` (разговор с NPC, квест, убийство моба, подбор лута, покупка у торговца, сообщение зоны и группа — двумя клиентами на реальной геометрии хаба) и `PERSISTENCE_LOOPBACK_OK` (идентичность персонажа, прогресс, выход, возврат с тем же секретом, отказ по чужому секрету), `ZONE_CONTENT_LOOPBACK_OK` (разный состав зон, переход между зонами, изоляция зоны) и `KEEPALIVE_LOOPBACK_OK` (keepalive клиента, живое соединение, рост счётчиков). Windows- и Linux-проверки PostgreSQL-драйвера проходят (`POSTGRES_DRIVER_LOAD_OK`, `POSTGRES_DRIVER_SPIKE_OK`). Последняя ручная проверка подтвердила запуск Windows-клиента с Linux/WSL сервером по протоколу v5 и получение игровых snapshots; полный цикл по протоколу v9 теперь закрыт автоматическим сценарием хаба.
 
 ### Не завершено
 
@@ -41,6 +41,226 @@
 - **Phase 6:** login/character-select и законченный игровой UI ещё не реализованы.
 - **Phase 7:** целевой Linux deployment и нагрузка 50 игроков не проверены.
 - В сетевом тестовом harness настроены две in-memory зоны; финальный игровой билд должен содержать одну зону и одну точку-хаб.
+- **Release-сборка сервера:** в `native/postgres/postgres.gdextension` объявлены `template_release`-библиотеки (Windows DLL и Linux `.so`), которых в `native/postgres/bin/` нет — собраны только `template_debug`; единственный пресет экспорта (`export_presets.cfg:14`) исключает `native/*` и предназначен для клиента. Headless-сервер нельзя ни собрать, ни поднять с PostgreSQL.
+
+## Актуализация 2026-12-10: сплошная проверка и P0-правки
+
+Проведён сплошной аудит проекта и прогон всех автоматических проверок на Godot
+4.7.2 (`D:\Dev\Godot_v4.7.2-stable_win64_console.exe`). В этом заходе менялись
+только перечисленные ниже файлы; коммита не было.
+
+### Что реально работает (проверено фактически)
+
+- `UNIT_TESTS_OK` — 34 unit-теста из `tests/unit/run_unit_tests.gd`, exit code 0.
+- Все восемь интеграционных сценариев зелёные: `COMBAT_LOOPBACK_OK`,
+  `CLIENT_UI_LOOPBACK_OK`, `QUEST_LOOPBACK_OK`, `TRADE_LOOPBACK_OK`,
+  `CHAT_LOOPBACK_OK`, `LANDSCAPE_LOOPBACK_OK`, `HUB_CONTENT_LOOPBACK_OK`,
+  `PERSISTENCE_LOOPBACK_OK`.
+- Все восемь реестров `resources/data/*.json` — валидный JSON; `schema_version` 3
+  совпадает с `SCHEMA_VERSION` в `shared/data/game_data_registry.gd:27`; все
+  межреестровые ссылки (мобы → предметы, квесты → мобы/предметы/NPC, NPC →
+  квесты, торговец → NPC и предметы) разрешаются, дублей `id` нет.
+- Протокол покрыт с обеих сторон: все 13 клиентских запросов разбираются в
+  `server/net/server_listener.gd:99-127`, все 13 серверных ответов обрабатываются
+  в `client/scripts/client_net.gd:165-413`, «висящих» опкодов нет.
+- Git до правок: ветка `main`, HEAD `d60e1a13` («1122»), на 15 коммитов впереди
+  `origin/main` (`f27fdd88`), рабочее дерево совпадало с HEAD — 0 незакоммиченных
+  изменений.
+
+### Закрыто этим заходом
+
+- **Вспышка урона.** `client/scripts/character_mesh_builder.gd:28` и `:162` теперь
+  задают `flash` в материале (`set_shader_parameter("flash", 0.0)`). Раньше
+  uniform был объявлен только в шейдере
+  (`client/shaders/character_toon.gdshader:11`,
+  `client/shaders/character_boss.gdshader:10`), поэтому его не было в кэше
+  `ShaderMaterial`: твин в `client/scripts/entity_visual_effects.gd:194-210` не мог
+  прочитать начальное значение, отклонялся с «The tweened property
+  "shader_parameter/flash" does not exist» и «Tween started with no Tweeners», и
+  вспышка урона не проигрывалась.
+- **Один источник цен.** `sell_price` удалён из реестра предметов:
+  `resources/data/items.json` (18 записей), проверка в ветке `items` валидатора
+  (`shared/data/game_data_registry.gd:184-194`), описание в
+  `docs/data_registries.md:30-31`, фикстуры в `tests/unit/equipment_test.gd`.
+  Цены читает только реестр торговцев (`server/systems/trade_system.gd:35,109,156`
+  и `client/scripts/npc_dialog_panel.gd:226-261`) — он и остался единственным
+  источником. Раньше `items.json` и `vendors.json` хранили по два разных
+  значения на один товар (например `iron_sword`: 18 против 9), причём
+  `items.sell_price` не читал ни один продуктовый код. `SCHEMA_VERSION` не
+  поднимался: удалённое поле нигде не использовалось, поэтому реестры в старом
+  формате остаются валидными.
+- **Документация приведена к коду.** `docs/protocol.md:8` — предел пакета
+  `65536` (`shared/protocol/protocol_constants.gd:13`), `:64` — радиус интереса
+  `16` (`resources/data/simulation.json:10`), `:84-87` — кап `128` дропов в
+  снапшоте (`server/systems/zone_snapshot_builder.gd:17`), `:143` — статус квеста
+  `active`, `completed` или `turned_in` (`server/systems/quest_system.gd:11-13`).
+  `docs/plan.md:61` — `SCHEMA_VERSION` теперь `3`, `:311` и `:324` — предел
+  пакета `65536`.
+
+### Что осталось
+
+P0 — блокеры сборки и релиза:
+
+- **Release-сборка нативного слоя.** `native/postgres/postgres.gdextension`
+  объявляет `template_release`-библиотеки, которых в `native/postgres/bin/` нет.
+  Без них `server/db/database_bootstrap.gd:15-16` вернёт «PostgreSQL GDExtension
+  is not loaded.» и сервер не поднимет БД.
+- **Нет пресета экспорта для headless-сервера** (`export_presets.cfg:14`).
+- **Toolchain на машине разработки:** нет `git`, MSVC Build Tools, Python+SCons и
+  PostgreSQL — `native/postgres` здесь не пересобрать, сервер с живой БД не
+  поднять. Команды сборки описаны в `README.md:318-330`.
+
+P1 — игровой цикл:
+
+- **Зона `dungeon` — клон `starter` и недостижима.**
+  `resources/data/simulation.json:2` объявляет две зоны, но
+  `server/world/server_world.gd:20-23` создаёт каждую из одних и тех же
+  реестров, а переключения зоны в UI нет (`README.md:212-213`).
+- **Мобы и NPC не фильтруются по `interest_radius` и не ограничены по
+  количеству** (`server/systems/zone_snapshot_builder.gd:63-83`), тогда как
+  игроки фильтруются. Закрыть до нагрузочного теста.
+- **KEEPALIVE на клиенте мёртв** (`client/scripts/client_net.gd:461-462` — вызовов
+  нет), а счётчик `sequence` всегда равен нулю
+  (`shared/protocol/packet_codec.gd:7,10`).
+
+P2 — контент:
+
+- **Ширины контента нет:** один хаб, 10 мобов, 18 предметов, 5 квестов, 3 NPC,
+  1 торговец; `assets/` отсутствует, персонажи строятся процедурно.
+- **51 предупреждение о rate limit** в `client_ui_loopback` — проверить, что
+  клиент не превышает лимит в норме.
+
+### Что осталось непроверенным (из-за отсутствия toolchain)
+
+- Пересборка `native/postgres` под Windows и Linux: нет MSVC Build Tools,
+  Python и SCons.
+- Работа сервера против живого PostgreSQL: сервер БД на машине не установлен,
+  путь персистентности прогонялся через in-memory репозиторий.
+- GPU-клиент: визуальная часть подтверждена кодом и headless-пробой, но не
+  запуском окна.
+- Нагрузка 50 одновременных игроков: ботов нет (`tests/bots/` отсутствует).
+- Экспорт билда: `build/mmorpg3D.exe` от 30.11.2026 устарел относительно
+  исходников от 04.12, пересборка не проверялась.
+
+### Рекомендуемый следующий шаг
+
+Собрать `template_release`-библиотеки `native/postgres` и добавить отдельный
+пресет экспорта headless-сервера: без этого сервер нельзя ни развернуть, ни
+проверить на живой базе, а весь остальной вертикальный срез уже закрыт и
+проверен автоматически. Следом — ограничить рост снапшота (мобы и NPC по
+радиусу и по капу) и только затем запускать нагрузочный тест. Задачу 5 (v11
+SecureChannel) и Phase 6–7 этот шаг не блокирует.
+
+## Актуализация 2026-12-10: блок P1 (игровой цикл)
+
+Закрыт блок P1 из предыдущей актуализации: зоны перестали быть клонами, переход
+между зонами работает, снапшот ограничен по радиусу и по количеству, keepalive
+клиента работает, счётчик `sequence` ведётся на обеих сторонах. Правки внесены
+прямо в рабочее дерево `D:\Dev\mmorpg3d`, коммита не было.
+
+### Что закрыто этим заходом
+
+- **D5 — зоны различаются данными, сервер строит зону по её идентификатору.**
+  Описание зоны добавлено в `resources/data/simulation.json` (ключ `zones`): у
+  зоны свой `name_key`, свой состав мобов (`mob_types`), свой набор NPC
+  (`npc_ids`) и свои позиции мобов (`mob_positions`). Стартовая зона позиций не
+  задаёт и берёт их из реестра мобов, поэтому раскладка хаба не продублирована
+  и тесты, подменяющие `spawn_positions` в реестре, работают как раньше;
+  `dungeon` держит волков и стража, слизней не имеет, NPC не имеет и раскладывает
+  своих мобов сам. Данные зоны описаны в `shared/data/zone_content.gd`
+  (`get_zone_definition`, `build_mob_instances`, `build_npc_ids`, `validate`),
+  сервер строит зону по её идентификатору в `server/world/server_zone.gd`, а
+  `shared/data/simulation_config.gd` проверяет, что описание есть у каждой зоны
+  из `zone_ids` и что состав зоны ссылается на известные мобы и NPC. Отдельный
+  реестр зон не заводился: `SCHEMA_VERSION` остался `3`, формат семи
+  версионированных реестров не тронут, а `simulation.json` уже был конфигом мира.
+- **D5 — переход между зонами через UI (выбран способ).** Взят выбор зоны в
+  клиентском UI, а не портал в мире: опкод `ZONE_TRANSFER`, серверный обработчик
+  и клиентский API `request_zone_transfer()` уже существовали и были покрыты
+  тестом, тогда как портал потребовал бы новой world-объектной отрисовки, нового
+  слоя интерактивности и клика по объекту сцены. Добавлена панель зон
+  `client/scripts/zone_panel.gd` (список зон из конфигурации, кнопка на зону,
+  строка статуса), узел `ZoneCanvas/ZonePanel` в `client/scenes/main.tscn`,
+  клавиша **Z** и переводы в `resources/translations/bootstrap.csv`; панель
+  просит сервер о переходе, решение остаётся за сервером.
+- **D7 — снапшот ограничен по радиусу и по количеству.** В
+  `server/systems/zone_snapshot_builder.gd` мобы и NPC фильтруются по
+  `interest_radius` наблюдателя (раньше фильтровались только игроки) и
+  ограничены капами `MAX_MOBS_PER_SNAPSHOT = 64` и
+  `MAX_NPCS_PER_SNAPSHOT = 16` (рядом с капом дропов `128`). При переполнении
+  остаются ближайшие, порядок записей в снапшоте прежний — по идентификатору,
+  чтобы клиент всегда читал одни и те же сущности в одном порядке.
+- **D8 — keepalive клиента.** Клиент шлёт `KEEPALIVE` каждые
+  `KEEPALIVE_INTERVAL_SECONDS = 2` секунды
+  (`shared/protocol/protocol_constants.gd`), пока соединение живо; сервер
+  отвечает `KEEPALIVE_ACK` и считает принятые keepalive в сессии
+  (`server/net/server_session.gd`, `server/net/server_listener.gd`). Интервал
+  меньше таймаута транспорта (3 с) и заметно ниже лимита в 20 запросов в
+  секунду, поэтому соединение не считается мёртвым и keepalive не отбрасывается.
+- **D9 — счётчик `sequence`.** `PacketCodec.next_sequence()` возвращает следующий
+  номер конверта (инкремент, положительный диапазон 31 бит, переход через
+  `MAX_SEQUENCE` на 1). Клиент (`client/scripts/client_net.gd`) и серверная
+  сессия (`server/net/server_session.gd`) ведут свой счётчик и кладут его в
+  конверт при каждой отправке, значение доступно через `get_sequence()`.
+  Полноценный анти-реплей не вводился — по условию задачи только счётчик и его
+  передача.
+
+### Проверки (фактический вывод, Godot 4.7.2)
+
+- `UNIT_TESTS_OK`, exit code 0, 0 ошибок, 1 предупреждение (отсутствующий
+  `assets/characters/*.glb` в `character_mesh_builder_test`). В наборе 33
+  unit-теста: добавлены `zone_content_test.gd` и `keepalive_test.gd`;
+  `snapshot_size_test.gd` переписан под новые правила (фильтр по радиусу и капы
+  мобов и NPC), в `packet_codec_test.gd` добавлены проверки счётчика, в
+  `server_world_test.gd` страж перенесён внутрь радиуса интереса.
+- Десять интеграционных сценариев, у всех маркер и exit code 0:
+  `COMBAT_LOOPBACK_OK`, `CLIENT_UI_LOOPBACK_OK`, `QUEST_LOOPBACK_OK`,
+  `TRADE_LOOPBACK_OK`, `CHAT_LOOPBACK_OK`, `LANDSCAPE_LOOPBACK_OK`,
+  `HUB_CONTENT_LOOPBACK_OK`, `PERSISTENCE_LOOPBACK_OK`,
+  `ZONE_CONTENT_LOOPBACK_OK` (разный состав зон, переход, изоляция) и
+  `KEEPALIVE_LOOPBACK_OK` (keepalive дошёл до сервера, соединение живо, счётчики
+  растут).
+- В `client_ui_loopback` добавлены шаги проверки панели зон: панель перечисляет
+  все зоны конфигурации, кнопка зоны уходит на сервер, клиент оказывается в
+  подземелье. Попутно устранён поток запросов предмета в этом же тесте (кнопка
+  «Использовать» нажималась каждый кадр до подтверждения отказа) — из-за него
+  сценарий выедал лимит запросов, и переход по зоне отбрасывался; теперь в
+  `client_ui_loopback` 0 предупреждений о rate limit вместо 40.
+
+### Что осталось
+
+P0 — блокеры сборки и релиза (в этом заходе не менялись):
+`template_release`-библиотеки `native/postgres`, пресет экспорта headless-сервера,
+отсутствие toolchain на машине (git, MSVC, Python+SCons, PostgreSQL).
+
+P1 — игровой цикл:
+
+- Переход между зонами проверен только headless-сценарием, живой клиент с окном
+  не запускался.
+- Портал в мире не делался — сознательно, см. решение выше.
+- Анти-реплей не вводился — по условию задачи.
+- Нагрузочный тест на 50 игроков по-прежнему не написан (`tests/bots/` отсутствует);
+  ограничение снапшота сделано перед этим шагом.
+
+P2 — контент: без изменений — один хаб, 10 мобов, 18 предметов, 5 квестов,
+3 NPC, 1 торговец, `assets/` отсутствует.
+
+### Что осталось непроверенным
+
+- Пересборка `native/postgres`, запуск против живого PostgreSQL и экспорт билда —
+  по-прежнему невозможны без toolchain.
+- GPU-клиент: окно не запускалось, визуальная часть подтверждена кодом и
+  headless-пробой; панель зон проверена headless-сценарием через реальную сцену
+  клиента.
+- Нагрузка 50 одновременных игроков: ботов нет.
+
+### Рекомендуемый следующий шаг
+
+Собрать `template_release`-библиотеки `native/postgres` и добавить пресет
+экспорта headless-сервера: без этого сервер нельзя ни развернуть, ни проверить
+на живой базе, а игровой цикл на данных теперь закрыт и покрыт проверками.
+Следом — боты и нагрузочный сценарий на 50 игроков (теперь, когда снапшот
+ограничен), затем v11 SecureChannel и Phase 6–7.
 
 ## Следующие задачи по приоритету
 
@@ -58,7 +278,7 @@
 
 ### 2. Торговец, валюта и вероятностный лут — ВЫПОЛНЕНО
 
-- Схема данных: бамп `SCHEMA_VERSION` 1 → 2 во всех реестрах; новый реестр `resources/data/vendors.json` с явными ценами, `reward_gold` в квестах, `gold_reward` и `loot_chances` в мобах, `starting_gold` в `simulation.json`.
+- Схема данных: все семь реестров валидируются с `SCHEMA_VERSION = 3` (`shared/data/game_data_registry.gd:27`); новый реестр `resources/data/vendors.json` с явными ценами, `reward_gold` в квестах, `gold_reward` и `loot_chances` в мобах, `starting_gold` в `simulation.json`.
 - Валюта: `player_state["gold"]` — целое число; золото начисляется за сдачу квеста и за убийство моба, попадает в снапшот наблюдателя и переживает смену зоны.
 - Торговля: `server/systems/trade_system.gd` (проверка торговца, ассортимента, цены, уровня, баланса и вместимости инвентаря; покупка и продажа атомарны). Клиент не присылает цену — сервер берёт её из реестра торговцев при каждой сделке.
 - Протокол v8: опкоды `TRADE_REQUEST` / `TRADE_RESULT` с действиями `buy` и `sell`, обновлены `docs/protocol.md` и `tests/unit/protocol_constants_test.gd`.
@@ -308,7 +528,7 @@ HELLO переносится на защищённый канал. Помимо 
 #### Где будут изменения кода (план для следующих шагов)
 
 - `shared/protocol/protocol_constants.gd` — `PROTOCOL_VERSION = 11`, четыре новых opcode и обновление `tests/unit/protocol_constants_test.gd`.
-- `shared/protocol/secure_channel.gd` (новый) — обёртка поверх `PacketCodec`: `wrap_secure(plain_envelope, channel_state) → bytes`, `unwrap_secure(packet, channel_state) → plain_envelope`; реализация X25519, HKDF-SHA256, AES-256-CBC, HMAC-SHA256 и счётчика sequence с анти-репилэем. Граница остаётся `MAX_PACKET_SIZE_BYTES = 4096`.
+- `shared/protocol/secure_channel.gd` (новый) — обёртка поверх `PacketCodec`: `wrap_secure(plain_envelope, channel_state) → bytes`, `unwrap_secure(packet, channel_state) → plain_envelope`; реализация X25519, HKDF-SHA256, AES-256-CBC, HMAC-SHA256 и счётчика sequence с анти-репилэем. Граница остаётся `MAX_PACKET_SIZE_BYTES = 65536`.
 - `server/net/server_listener.gd` — приём KEY_EXCHANGE, отдача KEY_EXCHANGE_RESULT, переключение на SecureChannel для всех последующих пакетов. Ветка legacy под `MMORPG3D_REQUIRE_SECURE_CHANNEL=1` необязательна, но удобна для интеграционных сценариев, чтобы не ломать уже зелёные 8 тестов.
 - `client/scripts/client_net.gd` — выпустить KEY_EXCHANGE после `create_client`, перейти на SecureChannel, зашить пин сервера из `resources/data/server_identity.json`.
 - `server/db/migrations/0003_accounts.sql` + регистрация в `server/db/database_migrations.gd`.
@@ -321,7 +541,7 @@ HELLO переносится на защищённый канал. Помимо 
 
 Unit (`tests/unit/`):
 
-- `secure_channel_test.gd`: round-trip шифрование, левый ключ → REJECT, повтор sequence → REJECT, битый MAC → REJECT без паники, размер свыше 4096 → REJECT на входе.
+- `secure_channel_test.gd`: round-trip шифрование, левый ключ → REJECT, повтор sequence → REJECT, битый MAC → REJECT без паники, размер свыше 65536 → REJECT на входе.
 - `password_hash_test.gd`: формат хеша, разный соль → разный хеш, verify правильного/неправильного пароля.
 - `protocol_constants_test.gd`: версия 11 и четыре новых opcode.
 
