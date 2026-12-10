@@ -61,6 +61,15 @@ const PasswordHashTest: GDScript = preload(
 const CryptoWorkerPoolTest: GDScript = preload(
 	"res://tests/unit/crypto_worker_pool_test.gd"
 )
+const AccountRepositoryTest: GDScript = preload(
+	"res://tests/unit/account_repository_test.gd"
+)
+const NativeCryptoTest: GDScript = preload(
+	"res://tests/unit/native_crypto_test.gd"
+)
+const CryptoBackendTest: GDScript = preload(
+	"res://tests/unit/crypto_backend_test.gd"
+)
 
 
 func _initialize() -> void:
@@ -185,6 +194,15 @@ func _initialize() -> void:
 		quit(1)
 		return
 	if not CryptoWorkerPoolTest.new().run():
+		quit(1)
+		return
+	if not AccountRepositoryTest.new().run():
+		quit(1)
+		return
+	if not NativeCryptoTest.new().run():
+		quit(1)
+		return
+	if not CryptoBackendTest.new().run():
 		quit(1)
 		return
 	print("UNIT_TESTS_OK")

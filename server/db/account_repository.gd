@@ -143,11 +143,22 @@ func _decode_account(row: Dictionary) -> Dictionary:
 			"password_hash": str(row["password_hash"]),
 			"password_salt": str(row["password_salt"]),
 			"password_algo": str(row["password_algo"]),
-			"created_at": str(row.get("created_at", "")),
-			"rotated_at": str(row.get("rotated_at", "")),
-			"revoked_at": str(row.get("revoked_at", "")),
+			"created_at": _text_of(row.get("created_at", "")),
+			"rotated_at": _text_of(row.get("rotated_at", "")),
+			"revoked_at": _text_of(row.get("revoked_at", "")),
 		},
 	}
+
+
+## Returns the text of a column of the row.
+##
+## A column that is NULL comes back from the driver as a null value, and the
+## text of a null value is the word "<null>". A timestamp that was never
+## set must be an empty text, so a null value becomes an empty text here.
+func _text_of(value: Variant) -> String:
+	if value == null:
+		return ""
+	return str(value)
 
 
 func _validate_account(account: Dictionary) -> String:

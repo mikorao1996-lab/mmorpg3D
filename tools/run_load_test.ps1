@@ -52,6 +52,11 @@ which is a little more than the cost of one login on the server.
 The storage of the characters of the server: auto, postgres, or memory. The
 default is memory, so the run does not need a database.
 
+.PARAMETER CryptoMode
+The arithmetic of the handshake of the server: auto, native, or gdscript.
+The default is auto, so the server takes the native module when it is there
+and the GDScript of the project otherwise.
+
 .PARAMETER GodotPath
 The Godot executable. The default is the GODOT_BIN environment variable, then
 the first Godot 4.7 executable that the script finds.
@@ -72,6 +77,8 @@ param(
     [int]$StaggerMilliseconds = 3000,
     [ValidateSet("auto", "postgres", "memory")]
     [string]$DatabaseMode = "memory",
+    [ValidateSet("auto", "native", "gdscript")]
+    [string]$CryptoMode = "auto",
     [string]$GodotPath = "",
     [string]$OutputDirectory = ""
 )
@@ -200,7 +207,7 @@ $serverScript = Join-Path $projectPath "tools\run_server.ps1"
 $serverProcess = $null
 $serverEngineProcessId = 0
 
-Write-Host ("Load test: {0} bots, server {1}:{2}, database {3}" -f $BotCount, $Address, $Port, $DatabaseMode)
+Write-Host ("Load test: {0} bots, server {1}:{2}, database {3}, crypto {4}" -f $BotCount, $Address, $Port, $DatabaseMode, $CryptoMode)
 Write-Host "Godot:  $godotExecutable"
 Write-Host "Output: $OutputDirectory"
 
@@ -209,6 +216,7 @@ Write-Host "Output: $OutputDirectory"
 $serverArguments = @(
     "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $serverScript,
     "-Port", "$Port", "-DatabaseMode", $DatabaseMode,
+    "-CryptoMode", $CryptoMode,
     "-GodotPath", $godotExecutable, "-LogPath", $serverLog
 )
 try {
@@ -538,6 +546,7 @@ $summary = [ordered]@{
     failures = $rejectionReasons
     duration_seconds = $DurationSeconds
     stagger_milliseconds = $StaggerMilliseconds
+    crypto_mode = $CryptoMode
     login_seconds = $loginSeconds
     handshake_ms_min = [math]::Round((Get-Percentile $handshakeTimes 0), 1)
     handshake_ms_median = [math]::Round((Get-Percentile $handshakeTimes 50), 1)
@@ -586,6 +595,7 @@ $table += "| Bots requested | $BotCount |"
 $table += "| Bots logged in | $($connectedReports.Count) |"
 $table += "| Peak CCU in the load | $peakCcu |"
 $table += "| Bots failed | $($failedReports.Count) |"
+$table += "| Crypto mode | $CryptoMode |"
 $table += "| Login phase | $loginSeconds s |"
 $table += "| Handshake, median | $([math]::Round((Get-Percentile $handshakeTimes 50), 0)) ms |"
 $table += "| Handshake, p95 | $([math]::Round((Get-Percentile $handshakeTimes 95), 0)) ms |"

@@ -25,6 +25,11 @@ The UDP port of the ENet listener. The default is 7788.
 .PARAMETER DatabaseMode
 The storage of the characters: auto, postgres, or memory.
 
+.PARAMETER CryptoMode
+The arithmetic of the handshake: auto (the native module when it is there),
+native (the native module, the GDScript of the project when it is not there),
+or gdscript (the GDScript of the project).
+
 .PARAMETER GodotPath
 The Godot executable. The default is the GODOT_BIN environment variable, then
 the first Godot 4.7 executable that the script finds.
@@ -33,6 +38,14 @@ the first Godot 4.7 executable that the script finds.
 The file of the log of the server. The default is server.log next to the
 project.
 
+.PARAMETER EnvFile
+The file of the environment of the local machine. The default is
+.env.local next to the project, when the file is there. The file holds the
+keys of the database of the local machine (MMORPG3D_DB_HOST and the other
+ones), and the values go into the environment of the server, so the mode
+postgres finds the database without a manual setup. The file is outside
+git, so the password of the machine never reaches the history.
+
 .EXAMPLE
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/run_server.ps1 -Port 7788 -DatabaseMode auto
 #>
@@ -40,8 +53,11 @@ param(
     [int]$Port = 7788,
     [ValidateSet("auto", "postgres", "memory")]
     [string]$DatabaseMode = "auto",
+    [ValidateSet("auto", "native", "gdscript")]
+    [string]$CryptoMode = "auto",
     [string]$GodotPath = "",
-    [string]$LogPath = ""
+    [string]$LogPath = "",
+    [string]$EnvFile = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -50,6 +66,46 @@ $projectPath = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 if ([string]::IsNullOrWhiteSpace($LogPath)) {
     $LogPath = Join-Path $projectPath "server.log"
 }
+if ([string]::IsNullOrWhiteSpace($EnvFile)) {
+    $EnvFile = Join-Path $projectPath ".env.local"
+}
+
+
+## Puts the values of a file of the environment into the environment.
+##
+## The file holds one KEY=VALUE pair per line. A line that starts with a
+## hash is a comment, and a line without an equals sign is ignored. The
+## values of the file do not overwrite the values that are already in the
+## environment, so the environment of the shell always wins.
+function Import-EnvironmentFile {
+    param([string]$Path)
+
+    if (-not (Test-Path $Path)) {
+        return
+    }
+    foreach ($line in Get-Content $Path) {
+        $trimmed = $line.Trim()
+        if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith("#")) {
+            continue
+        }
+        $separator = $trimmed.IndexOf("=")
+        if ($separator -lt 1) {
+            continue
+        }
+        $name = $trimmed.Substring(0, $separator).Trim()
+        $value = $trimmed.Substring($separator + 1).Trim()
+        if ([string]::IsNullOrWhiteSpace($name)) {
+            continue
+        }
+        $current = [Environment]::GetEnvironmentVariable($name)
+        if (-not [string]::IsNullOrWhiteSpace($current)) {
+            continue
+        }
+        Set-Item -Path ("env:" + $name) -Value $value
+    }
+}
+
+Import-EnvironmentFile -Path $EnvFile
 
 
 ## Returns the Godot executable to run.
@@ -93,8 +149,9 @@ $godotExecutable = Resolve-GodotPath -RequestedPath $GodotPath
 # client agree on the port and on the mode without a rebuild.
 $env:MMORPG3D_SERVER_PORT = "$Port"
 $env:MMORPG3D_DB_MODE = $DatabaseMode
+$env:MMORPG3D_CRYPTO_MODE = $CryptoMode
 
-Write-Host "Server: port $Port, database mode $DatabaseMode"
+Write-Host "Server: port $Port, database mode $DatabaseMode, crypto mode $CryptoMode"
 Write-Host "Godot:  $godotExecutable"
 Write-Host "Log:    $LogPath"
 

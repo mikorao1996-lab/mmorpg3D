@@ -8,11 +8,16 @@ extends SceneTree
 ## the logins per second, so the number of the threads of the worker pool
 ## can be chosen from a measurement instead of a guess.
 ##
+## The arithmetic runs in the backend that the server uses, so the same
+## benchmark measures the GDScript of the project and the native module of
+## the project. The backend comes from the argument `--crypto-mode=` or from
+## the environment variable `MMORPG3D_CRYPTO_MODE`.
+##
 ## The run needs the password hasher and the curve of the protocol, and it
 ## writes nothing: it only measures.
 
 const PasswordHasherType: GDScript = preload("res://server/db/password_hasher.gd")
-const SecureChannelType: GDScript = preload("res://shared/protocol/secure_channel.gd")
+const CryptoBackendType: GDScript = preload("res://server/crypto/crypto_backend.gd")
 const X25519Type: GDScript = preload("res://shared/protocol/x25519.gd")
 
 ## The number of the threads of the measurements.
@@ -39,7 +44,7 @@ class LoginWorker extends RefCounted:
 		var client_public: PackedByteArray = X25519Type.public_key_for(
 			Crypto.new().generate_random_bytes(32),
 		)
-		var keys: Dictionary = SecureChannelType.derive_server_keys_with_ephemeral(
+		var keys: Dictionary = CryptoBackendType.derive_server_keys_with_ephemeral(
 			ephemeral_private,
 			static_private,
 			client_public,
@@ -56,6 +61,11 @@ class LoginWorker extends RefCounted:
 
 
 func _initialize() -> void:
+	var backend: Dictionary = CryptoBackendType.prepare()
+	print("[BENCH] crypto backend: %s (asked for: %s)" % [
+		str(backend.get("mode", "gdscript")),
+		str(backend.get("requested_mode", "auto")),
+	])
 	print("[BENCH] processors: %s" % str(OS.get_processor_count()))
 	var stored: Dictionary = PasswordHasherType.hash_password(PASSWORD, "", 600000)
 	for thread_count: int in THREAD_COUNTS:
@@ -78,11 +88,13 @@ func _initialize() -> void:
 				failures += 1
 		var elapsed_ms: int = Time.get_ticks_msec() - started
 		var seconds: float = float(elapsed_ms) / 1000.0
-		print("[BENCH] %d threads: %d logins in %d ms, %.2f logins/s, failures %d" % [
+		var per_login_ms: float = float(elapsed_ms) / float(thread_count)
+		print("[BENCH] %d threads: %d logins in %d ms, %.2f logins/s, %.1f ms per login, failures %d" % [
 			thread_count,
 			thread_count,
 			elapsed_ms,
 			float(thread_count) / maxf(seconds, 0.001),
+			per_login_ms,
 			failures,
 		])
 	print("[BENCH] done")
