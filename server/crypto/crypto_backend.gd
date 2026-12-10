@@ -97,22 +97,45 @@ static func prepare() -> Dictionary:
 
 ## Returns the mode that was asked for.
 ##
-## The argument of the command line wins over the environment variable, and
-## an unknown mode falls back to `auto`, so a wrong value never keeps the
-## server from starting.
+## The mode is read once, so the threads of the pool of the handshake see
+## the same mode as the thread of the server.
 static func resolve_mode() -> String:
 	if not _requested_mode.is_empty():
 		return _requested_mode
-	var argument_value: String = _read_argument(MODE_ARGUMENT)
-	if not argument_value.is_empty():
-		_requested_mode = _normalize_mode(argument_value)
-		return _requested_mode
-	var environment_value: String = OS.get_environment(MODE_ENVIRONMENT).strip_edges()
-	if not environment_value.is_empty():
-		_requested_mode = _normalize_mode(environment_value)
-		return _requested_mode
-	_requested_mode = MODE_AUTO
+	_requested_mode = resolve_mode_from(
+		OS.get_cmdline_args(),
+		OS.get_cmdline_user_args(),
+		OS.get_environment(MODE_ENVIRONMENT),
+	)
 	return _requested_mode
+
+
+## Returns the mode for the given arguments and the given environment value.
+##
+## The mode comes from the arguments of the command line first and from the
+## environment variable after them. The arguments are read from the user
+## arguments and from the arguments of the engine, so the mode can be set
+## in both ways: `godot --crypto-mode=gdscript` and `godot --
+## --crypto-mode=gdscript` say the same thing. The user arguments win when
+## both of them carry the mode, because they are the arguments of the
+## program itself.
+##
+## The function takes the arguments and the value of the environment as its
+## input, so the unit checks can cover every way of setting the mode.
+static func resolve_mode_from(
+	engine_arguments: PackedStringArray,
+	user_arguments: PackedStringArray,
+	environment_value: String,
+) -> String:
+	var argument_value: String = _read_argument_from(user_arguments, MODE_ARGUMENT)
+	if argument_value.is_empty():
+		argument_value = _read_argument_from(engine_arguments, MODE_ARGUMENT)
+	if not argument_value.is_empty():
+		return _normalize_mode(argument_value)
+	var environment_mode: String = environment_value.strip_edges()
+	if not environment_mode.is_empty():
+		return _normalize_mode(environment_mode)
+	return MODE_AUTO
 
 
 ## Reports whether the native module is registered and can be called.
@@ -391,9 +414,9 @@ static func _hmac(
 	return context.finish()
 
 
-## Returns the value of an argument of the command line.
-static func _read_argument(prefix: String) -> String:
-	for argument: String in OS.get_cmdline_user_args():
+## Returns the value of an argument of a list of arguments.
+static func _read_argument_from(arguments: PackedStringArray, prefix: String) -> String:
+	for argument: String in arguments:
 		if argument.begins_with(prefix):
 			return argument.substr(prefix.length()).strip_edges()
 	return ""

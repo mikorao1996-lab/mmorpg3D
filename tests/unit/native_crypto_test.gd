@@ -9,9 +9,12 @@ extends RefCounted
 ## by byte, and they hold the vectors of RFC 7748 for the curve of X25519
 ## and the vectors of RFC 7914 for the hash of a password.
 ##
-## The checks of the native module are skipped when the module is not built,
-## so a machine without the build of the module still runs the suite of the
-## project.
+## The checks of the native module are skipped when the module is not
+## built, so a machine without the build of the module still runs the suite
+## of the project. The skip is printed, so the report of the suite never
+## looks like a full pass of the native backend. The environment variable
+## MMORPG3D_REQUIRE_NATIVE_CRYPTO turns the skip into a failure, so a
+## build that has the module in it never passes the suite by accident.
 
 const CryptoBackendType: GDScript = preload("res://server/crypto/crypto_backend.gd")
 const PasswordHasherType: GDScript = preload("res://server/db/password_hasher.gd")
@@ -22,6 +25,9 @@ const RANDOM_KEY_PAIRS: int = 25
 
 ## The number of the iterations of the checks of the hash.
 const TEST_ITERATIONS: Array[int] = [1, 2, 10, 1000, 600000]
+
+## The environment variable that turns the missing module into a failure.
+const REQUIRE_MODULE_ENV: String = "MMORPG3D_REQUIRE_NATIVE_CRYPTO"
 
 ## The vectors of PBKDF2 with HMAC-SHA256 of RFC 7914.
 ##
@@ -51,9 +57,18 @@ const PBKDF2_VECTORS: Array[Dictionary] = [
 
 func run() -> bool:
 	if not CryptoBackendType.native_module_loaded():
-		push_warning(
-			"The native crypto module is not built; the checks of the native backend are skipped"
+		print(
+			"[NATIVE_CRYPTO_TESTS_SKIPPED] the native crypto module is not built, "
+			+ "so the checks of the native backend were skipped"
 		)
+		push_warning(
+			"The native crypto module is not built; the checks of the native backend were skipped"
+		)
+		if _module_is_required():
+			push_error(
+				"The native crypto module is required, but it is not built"
+			)
+			return false
 		return true
 	if not _check_x25519_vectors():
 		return false
@@ -72,6 +87,12 @@ func run() -> bool:
 	if not _check_derived_keys():
 		return false
 	return true
+
+
+## Reports whether the module has to be there for the checks.
+func _module_is_required() -> bool:
+	var value: String = OS.get_environment(REQUIRE_MODULE_ENV).strip_edges().to_lower()
+	return value == "1" or value == "true"
 
 
 ## The native module has to hold the vectors of RFC 7748 for X25519.
