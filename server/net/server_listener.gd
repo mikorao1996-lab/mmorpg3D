@@ -28,6 +28,16 @@ const PacketCodecType: GDScript = preload("res://shared/protocol/packet_codec.gd
 const SecureChannelType: GDScript = preload("res://shared/protocol/secure_channel.gd")
 const ServerKeyProviderType: GDScript = preload("res://server/net/server_key_provider.gd")
 const PROJECT_LOGGER: GDScript = preload("res://shared/logging/project_logger.gd")
+const CryptoJobsType: GDScript = preload("res://server/crypto/crypto_jobs.gd")
+
+## The kinds of the jobs the listener waits for.
+##
+## The job of the key exchange derives the keys of the channel, the job of
+## the handshake checks the password of a character, and the job of the
+## password change writes a new password.
+const JOB_KEY_EXCHANGE: String = "key_exchange"
+const JOB_AUTHENTICATE: String = "authenticate"
+const JOB_PASSWORD_CHANGE: String = "password_change"
 
 var peer: ENetMultiplayerPeer
 var sessions: Dictionary = {}
@@ -38,6 +48,16 @@ var character_service: RefCounted = null
 ## The key belongs to the identity of the server, so every client that
 ## pins that identity can check that it talks to the right server.
 var _server_static_key: Dictionary = {}
+## The pool of the threads that do the heavy arithmetic of the handshake.
+##
+## The pool is empty when the server runs without one, and then the
+## arithmetic of a handshake runs in the thread of the server.
+var _crypto_pool: RefCounted = null
+## The jobs of the pool that wait for their result.
+##
+## The key of the map is the id of the job, and the value carries the peer
+## the job belongs to and the kind of the job.
+var _pending_jobs: Dictionary = {}
 
 
 ## Sets the service that resolves the identity of a handshake.
@@ -46,6 +66,20 @@ var _server_static_key: Dictionary = {}
 ## character lives in the memory of the session and is gone after a reconnect.
 func set_character_service(service: RefCounted) -> void:
 	character_service = service
+	if _crypto_pool != null:
+		character_service.call("set_crypto_pool", _crypto_pool)
+
+
+## Sets the pool of the threads that do the heavy arithmetic of the
+## handshake.
+##
+## The pool belongs to the server, and the service of the characters takes
+## it as well, so the hash of a password runs in a thread of the pool and
+## not in the thread of the server.
+func set_crypto_pool(pool: RefCounted) -> void:
+	_crypto_pool = pool
+	if character_service != null:
+		character_service.call("set_crypto_pool", pool)
 
 
 func start(port: int = ProtocolConstantsType.SERVER_PORT) -> bool:
@@ -74,6 +108,8 @@ func poll() -> void:
 		var channel: int = peer.get_packet_channel()
 		var packet: PackedByteArray = peer.get_packet()
 		handle_packet(peer_id, channel, packet)
+
+	_poll_crypto_jobs()
 
 	var now_ms: int = Time.get_ticks_msec()
 	var timed_out_peers: Array[int] = []
@@ -190,26 +226,56 @@ func handle_key_exchange(session: RefCounted, peer_id: int, payload: Dictionary)
 		push_warning("Rejected malformed key exchange from peer %d" % peer_id)
 		return
 
-	# The ephemeral key of the server belongs to this connection, so a key
-	# that is compromised later does not open the sessions of the past.
-	var ephemeral_key: Dictionary = SecureChannelType.generate_key_pair()
+	# The random numbers of the engine are made in this thread, so the
+	# random source of the engine stays in the thread of the server.
+	var ephemeral_private_key: PackedByteArray = Crypto.new().generate_random_bytes(
+		SecureChannelType.KEY_SIZE,
+	)
 	var challenge: PackedByteArray = Crypto.new().generate_random_bytes(
 		SecureChannelType.CHALLENGE_SIZE,
 	)
-	var keys: Dictionary = SecureChannelType.derive_server_keys(
-		ephemeral_key["private_key"],
-		_server_static_key["private_key"],
-		client_public_key,
-		challenge,
-	)
-	if keys.is_empty():
-		session.send(ProtocolConstantsType.OPCODE_HELLO_REJECTED, {"reason": "key_exchange_failed"})
-		push_warning("Rejected key exchange of peer %d: the shared secret is empty" % peer_id)
+	if _crypto_pool == null:
+		# Without a pool the arithmetic of the exchange runs in this thread.
+		var keys: Dictionary = SecureChannelType.derive_server_keys_with_ephemeral(
+			ephemeral_private_key,
+			_server_static_key["private_key"],
+			client_public_key,
+			challenge,
+		)
+		if keys.is_empty():
+			session.send(
+				ProtocolConstantsType.OPCODE_HELLO_REJECTED,
+				{"reason": "key_exchange_failed"},
+			)
+			push_warning("Rejected key exchange of peer %d: the shared secret is empty" % peer_id)
+			return
+		_open_channel_and_answer(session, peer_id, keys, challenge)
 		return
 
+	# The arithmetic of the exchange runs in a thread of the pool, so the
+	# main thread of the server keeps reading the packets of the clients.
+	var job_id: int = int(_crypto_pool.call("submit", CryptoJobsType.KIND_KEY_EXCHANGE, {
+		"ephemeral_private_key": ephemeral_private_key,
+		"server_static_private_key": _server_static_key["private_key"],
+		"client_public_key": client_public_key,
+		"challenge": challenge,
+	}))
+	_pending_jobs[job_id] = {"peer_id": peer_id, "kind": JOB_KEY_EXCHANGE}
+
+
+## Opens the protected channel and answers the key exchange.
+##
+## The answer travels in the clear, because the client needs it to derive
+## the keys. It holds no secret of the channel itself.
+func _open_channel_and_answer(
+	session: RefCounted,
+	peer_id: int,
+	keys: Dictionary,
+	challenge: PackedByteArray,
+) -> void:
 	session.open_secure_channel(keys["enc_key"], keys["mac_key"])
 	var answer: Dictionary = SecureChannelType.build_key_exchange_result(
-		ephemeral_key["public_key"],
+		keys["server_ephemeral_public_key"],
 		_server_static_key["public_key"],
 		challenge,
 	)
@@ -220,6 +286,21 @@ func handle_key_exchange(session: RefCounted, peer_id: int, payload: Dictionary)
 	if send_error != OK:
 		push_warning("Failed to send the key exchange answer to peer %d: %s" % [peer_id, send_error])
 
+
+## Answers the key exchange of a client with the keys of a job of the pool.
+func _finish_key_exchange(peer_id: int, worker_result: Dictionary) -> void:
+	if not sessions.has(peer_id):
+		return
+	var session: RefCounted = sessions[peer_id]
+	if not bool(worker_result.get("ok", false)):
+		session.send(
+			ProtocolConstantsType.OPCODE_HELLO_REJECTED,
+			{"reason": "key_exchange_failed"},
+		)
+		push_warning("Rejected key exchange of peer %d: the shared secret is empty" % peer_id)
+		return
+	var keys: Dictionary = worker_result.get("result", {})
+	_open_channel_and_answer(session, peer_id, keys, keys.get("challenge", PackedByteArray()))
 
 ## Reads the long term key of the server.
 ##
@@ -268,16 +349,41 @@ func handle_hello(session: RefCounted, peer_id: int, payload: Dictionary) -> voi
 		_send_hello_accepted(session, peer_id, "", "")
 		return
 
+	if _has_pending_job(peer_id):
+		# The handshake of this peer already runs in a thread of the pool.
+		push_warning("Ignored a second handshake of peer %d" % peer_id)
+		return
+
 	var character_id_value: Variant = payload.get("character_id", "")
 	var character_token_value: Variant = payload.get("character_token", "")
 	var password_value: Variant = payload.get("password", "")
-	var authentication: Dictionary = character_service.call(
-		"authenticate",
+	var started: Dictionary = character_service.call(
+		"authenticate_async",
 		str(character_id_value),
 		str(character_token_value),
 		requested_name,
 		str(password_value),
 	)
+	if bool(started.get("pending", false)):
+		# The hash of the password runs in a thread of the pool, and the
+		# handshake finishes when the result of the job comes back.
+		var job_id: int = int(started.get("job_id", -1))
+		_pending_jobs[job_id] = {"peer_id": peer_id, "kind": JOB_AUTHENTICATE}
+		return
+	_finish_hello(session, peer_id, started.get("result", {}), requested_name)
+
+
+## Finishes the handshake of a client.
+##
+## The result of the authentication comes from a thread of the pool when
+## the password needed a hash, and the session is opened here in the thread
+## of the server.
+func _finish_hello(
+	session: RefCounted,
+	peer_id: int,
+	authentication: Dictionary,
+	requested_name: String = "",
+) -> void:
 	if not bool(authentication.get("ok", false)):
 		var reason: String = str(authentication.get("reason", "identity_error"))
 		session.send(ProtocolConstantsType.OPCODE_HELLO_REJECTED, {"reason": reason})
@@ -295,9 +401,9 @@ func handle_hello(session: RefCounted, peer_id: int, payload: Dictionary) -> voi
 			peer_id,
 		)
 		if not bool(claim_result.get("ok", false)):
-			var reason: String = str(claim_result.get("reason", "character_in_use"))
-			session.send(ProtocolConstantsType.OPCODE_HELLO_REJECTED, {"reason": reason})
-			push_warning("Rejected handshake of peer %d: %s" % [peer_id, reason])
+			var claim_reason: String = str(claim_result.get("reason", "character_in_use"))
+			session.send(ProtocolConstantsType.OPCODE_HELLO_REJECTED, {"reason": claim_reason})
+			push_warning("Rejected handshake of peer %d: %s" % [peer_id, claim_reason])
 			return
 
 	session.authenticated = true
@@ -322,7 +428,6 @@ func handle_hello(session: RefCounted, peer_id: int, payload: Dictionary) -> voi
 		str(authentication.get("character_token", "")),
 		bool(authentication.get("password_setup_required", false)),
 	)
-
 
 ## Sends the accepted handshake to a client.
 ##
@@ -634,16 +739,23 @@ func handle_password_change(session: RefCounted, peer_id: int, payload: Dictiona
 		return
 	if character_service == null:
 		session.send(
-		ProtocolConstantsType.OPCODE_PASSWORD_CHANGE_RESULT,
-		{"accepted": false, "reason": "accounts_unavailable"},
-	)
+			ProtocolConstantsType.OPCODE_PASSWORD_CHANGE_RESULT,
+			{"accepted": false, "reason": "accounts_unavailable"},
+		)
 		return
-	var change_result: Dictionary = character_service.call(
-		"change_password",
+	var started: Dictionary = character_service.call(
+		"change_password_async",
 		str(session.character_id),
 		str(old_password_value),
 		str(new_password_value),
 	)
+	if bool(started.get("pending", false)):
+		# The hash of the old password and the hash of the new one run in a
+		# thread of the pool.
+		var job_id: int = int(started.get("job_id", -1))
+		_pending_jobs[job_id] = {"peer_id": peer_id, "kind": JOB_PASSWORD_CHANGE}
+		return
+	var change_result: Dictionary = started.get("result", {})
 	session.send(
 		ProtocolConstantsType.OPCODE_PASSWORD_CHANGE_RESULT,
 		{
@@ -651,7 +763,6 @@ func handle_password_change(session: RefCounted, peer_id: int, payload: Dictiona
 			"reason": str(change_result.get("reason", "password_error")),
 		},
 	)
-
 
 func send_ability_cast_result(peer_id: int, result: Dictionary) -> void:
 	if not sessions.has(peer_id):
@@ -800,3 +911,73 @@ func _on_peer_disconnected(peer_id: int) -> void:
 		if character_service != null and not str(session.character_id).is_empty():
 			character_service.call("release_session", str(session.character_id))
 	sessions.erase(peer_id)
+	_drop_pending_jobs(peer_id)
+
+
+## Takes the finished jobs of the pool and applies them.
+##
+## The result of a job comes from a thread of the pool, and the session of
+## the client is opened here in the thread of the server.
+func _poll_crypto_jobs() -> void:
+	if _crypto_pool == null:
+		return
+	for worker_result: Dictionary in _crypto_pool.call("poll_results"):
+		var job_id: int = int(worker_result.get("id", -1))
+		var pending: Dictionary = _pending_jobs.get(job_id, {})
+		if pending.is_empty():
+			continue
+		_pending_jobs.erase(job_id)
+		var peer_id: int = int(pending.get("peer_id", -1))
+		var kind: String = str(pending.get("kind", ""))
+		if kind == JOB_KEY_EXCHANGE:
+			_finish_key_exchange(peer_id, worker_result)
+			continue
+		if not sessions.has(peer_id):
+			continue
+		var session: RefCounted = sessions[peer_id]
+		if kind == JOB_AUTHENTICATE:
+			var authentication: Dictionary = character_service.call(
+				"complete_job",
+				job_id,
+				worker_result.get("result", {}),
+			)
+			_finish_hello(session, peer_id, authentication)
+			continue
+		if kind == JOB_PASSWORD_CHANGE:
+			var change_result: Dictionary = character_service.call(
+				"complete_job",
+				job_id,
+				worker_result.get("result", {}),
+			)
+			session.send(
+				ProtocolConstantsType.OPCODE_PASSWORD_CHANGE_RESULT,
+				{
+					"accepted": bool(change_result.get("ok", false)),
+					"reason": str(change_result.get("reason", "password_error")),
+				},
+			)
+
+
+## Reports whether a job of the pool still runs for a peer.
+func _has_pending_job(peer_id: int) -> bool:
+	for job_id: Variant in _pending_jobs:
+		var pending: Dictionary = _pending_jobs[job_id]
+		if int(pending.get("peer_id", -1)) == peer_id:
+			return true
+	return false
+
+
+## Drops the jobs of a peer that left.
+##
+## The result of a job of a peer that left is of no use, and the service
+## drops its part of the job as well.
+func _drop_pending_jobs(peer_id: int) -> void:
+	var dropped: Array[int] = []
+	for job_id: Variant in _pending_jobs:
+		var pending: Dictionary = _pending_jobs[job_id]
+		if int(pending.get("peer_id", -1)) == peer_id:
+			dropped.append(int(job_id))
+	for job_id: int in dropped:
+		_pending_jobs.erase(job_id)
+		if character_service != null:
+			character_service.call("cancel_job", job_id)

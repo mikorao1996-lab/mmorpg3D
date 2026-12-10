@@ -137,13 +137,22 @@ static func _pbkdf2_block(
 	block_input.append((block_index >> 8) & 0xFF)
 	block_input.append(block_index & 0xFF)
 
-	var u: PackedByteArray = _hmac(password, block_input)
+	# The context of the HMAC is built once for the block and reused for
+	# every iteration of the loop. A context for every iteration is the
+	# part of the loop that does not scale over the threads of the worker
+	# pool: the engine builds the context of the digest in its own memory
+	# every time, and the threads of the pool fight for that memory. The
+	# bytes of the digest are the bytes of the HMAC-SHA256 of the standard,
+	# and the unit checks hold a golden hash of the project, so the hash of
+	# a password does not change with this.
+	var context: HMACContext = HMACContext.new()
+	var u: PackedByteArray = _hmac(context, password, block_input)
 	var word0: int = u.decode_u64(0)
 	var word1: int = u.decode_u64(8)
 	var word2: int = u.decode_u64(16)
 	var word3: int = u.decode_u64(24)
 	for _iteration: int in range(iterations - 1):
-		u = _hmac(password, u)
+		u = _hmac(context, password, u)
 		word0 ^= u.decode_u64(0)
 		word1 ^= u.decode_u64(8)
 		word2 ^= u.decode_u64(16)
@@ -159,8 +168,16 @@ static func _pbkdf2_block(
 
 
 ## The HMAC-SHA256 of a message.
-static func _hmac(key: PackedByteArray, message: PackedByteArray) -> PackedByteArray:
-	var context: HMACContext = HMACContext.new()
+##
+## The context of the engine does the work in its own code, so the hash of
+## a password can run in the threads of the worker pool of the server. The
+## context belongs to the block that uses it, and the block belongs to one
+## thread, so no thread shares a context with another one.
+static func _hmac(
+	context: HMACContext,
+	key: PackedByteArray,
+	message: PackedByteArray,
+) -> PackedByteArray:
 	context.start(HashingContext.HASH_SHA256, key)
 	context.update(message)
 	return context.finish()

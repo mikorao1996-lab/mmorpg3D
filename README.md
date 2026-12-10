@@ -546,15 +546,48 @@ The load itself is cheap: 50 clients in the world cost the server about a
 sixth of a core and about 100 MB, and the rate of the snapshots does not fall
 over the time of the run. The expensive part is the login. The server hashes
 the password of the character with PBKDF2-HMAC-SHA256 (600 000 iterations,
-about 2.1 seconds) and runs three scalar multiplications of X25519 for the
-key exchange (about 146 ms each, about 440 ms for the handshake), and it does
-both in its own thread, so the logins are serialized.
+about 1.8 seconds) and runs three scalar multiplications of X25519 for the
+key exchange (about 146 ms each, about 440 ms for the handshake).
 
-The pause between the starts of the bots is what makes the run possible. With
-the pause of 3 seconds every bot gets its turn and all 50 log in. Without the
-pause the server cannot answer 50 logins inside the handshake timeout of 10
-seconds: a run of 50 bots without the pause logged in 3 bots and lost 47 of
-them with a timeout.
+That arithmetic runs in the worker pool of the server
+(`server/net/crypto_worker_pool.gd`), not in the main thread: the main
+thread reads the packets of the clients, gives the arithmetic to the threads
+of the pool, and applies the result when it comes back. The repository and
+the scene stay in the main thread, and a thread of the pool never sees
+either of them. The cryptographic parameters, the protocol of version 11, and
+the limits of the server are the same as before.
+
+### The burst without the pause
+
+The run above starts the bots with a pause of 3 seconds, because a login
+costs about two seconds of CPU. The same scenario without the pause is the
+burst: all 50 bots connect at once. The numbers of the two runs, on the same
+machine, with the same scenario:
+
+| Metric | Before (HEAD `449789e`) | After (the worker pool) |
+|---|---|---|
+| Bots logged in | 3 of 50 | 12 of 50 |
+| Bots lost with a handshake timeout | 47 | 38 |
+| Login phase | 60.4 s | 60.4 s |
+| Handshake, median / p95 | 11725 / 11780 ms | 4902 / 7341 ms |
+| Key exchange, median | 1550 ms | 1382 ms |
+| Hello (password and character), median | 9438 ms | 2946 ms |
+| Server CPU, login phase | 53.4 % | 163.5 % |
+| Server memory, peak | 99.4 MB | 100.9 MB |
+
+The burst is four times better and still does not pass: the main thread is
+no longer the bottleneck, but the work of a login is about 2.3 seconds of
+CPU, and 50 logins are about 115 core-seconds. The parallel efficiency of
+GDScript measured on this machine is at most four times (1.84 logins per
+second on six threads against 0.45 on one), so inside the handshake timeout
+of 10 seconds the server serves 12 to 18 logins. Twelve threads are worse
+than six: the 50 bot processes take the same cores, and a run with 12 threads
+logged in 0 of 50 bots.
+
+To log 50 of 50 in, the cryptography has to leave GDScript: X25519 and
+PBKDF2 inside the GDExtension next to the PostgreSQL driver would turn the
+115 core-seconds into a fraction of a second. The pause between the starts
+of the bots stays the way to fill 50 clients without the burst.
 
 ## PostgreSQL driver spike
 
