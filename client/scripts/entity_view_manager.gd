@@ -48,8 +48,18 @@ const ATTACK_REACTION_TOLERANCE: float = 0.9
 const CORPSE_SECONDS: float = 2.6
 ## The color of a dead body.
 ##
-## A dead body is dark, so the player tells it apart from a living mob.
-const CORPSE_COLOR: Color = Color(0.4, 0.17, 0.15)
+## A dead body is dark red, so the player tells it apart from a living mob.
+## The toon shader of the client lights the body of a mob strongly, so the
+## color of the shader is much darker than the color of the body on the
+## screen: a dark red of the shader is a dark red of the screen, and it is
+## told apart from the peach of a living slime and from the cream of a rat.
+const CORPSE_COLOR: Color = Color(0.15, 0.01, 0.006)
+
+## The light lean of a body that fell on the ground.
+##
+## Every body falls a little to the side, so the corpses of the mobs do not
+## stand in a row in the same pose.
+const CORPSE_LEAN_DEGREES: float = 14.0
 ## The distance at which the name of a mob or of an NPC is shown.
 ##
 ## The names of the entities that stand close to each other cover each
@@ -708,27 +718,24 @@ func _name_covers_another(
 	target_mob_id: String,
 	camera: Camera3D,
 ) -> bool:
-	var own_screen: Vector2 = _nameplate_screen_position(mob_id)
-	if own_screen == Vector2.INF:
+	var own_rect: Rect2 = _nameplate_screen_rect(mob_id, camera)
+	if own_rect.size == Vector2.ZERO:
 		return false
 	var own_distance: float = _view_distance_to_camera(mob_id, camera)
 	# The name of the mob the player aims at always stays on the screen, so
 	# the name that covers it is hidden.
 	if not target_mob_id.is_empty() and target_mob_id != mob_id:
-		var target_screen: Vector2 = _nameplate_screen_position(target_mob_id)
-		if (
-			target_screen != Vector2.INF
-			and own_screen.distance_to(target_screen) < NAMEPLATE_SCREEN_GAP
-		):
+		var target_rect: Rect2 = _nameplate_screen_rect(target_mob_id, camera)
+		if target_rect.size != Vector2.ZERO and _nameplates_overlap(own_rect, target_rect):
 			return true
 	for other_type: String in nearest_by_type:
 		var other_id: String = str(nearest_by_type[other_type])
 		if other_id == mob_id or other_id == target_mob_id:
 			continue
-		var other_screen: Vector2 = _nameplate_screen_position(other_id)
-		if other_screen == Vector2.INF:
+		var other_rect: Rect2 = _nameplate_screen_rect(other_id, camera)
+		if other_rect.size == Vector2.ZERO:
 			continue
-		if own_screen.distance_to(other_screen) >= NAMEPLATE_SCREEN_GAP:
+		if not _nameplates_overlap(own_rect, other_rect):
 			continue
 		# The name of the mob that stands farther from the camera is hidden.
 		if own_distance >= _view_distance_to_camera(other_id, camera):
@@ -736,23 +743,48 @@ func _name_covers_another(
 	return false
 
 
+## Reports whether two names cover each other on the screen.
+##
+## The names of the mobs are long, so two names of mobs that stand near each
+## other touch even when their middles are far from each other. The boxes of
+## the names are compared, so the text of one name never runs over the text of
+## another name.
+func _nameplates_overlap(first: Rect2, second: Rect2) -> bool:
+	return second.grow(NAMEPLATE_SCREEN_GAP * 0.05).intersects(first, true)
+
+
 ## Returns the place of the name of a mob on the screen.
 ##
-## The place is empty when the camera does not see the mob.
-func _nameplate_screen_position(mob_id: String) -> Vector2:
+## The place is a box, so the whole name is measured and not only its middle.
+## The box is empty when the camera does not see the mob.
+func _nameplate_screen_rect(mob_id: String, camera: Camera3D) -> Rect2:
 	var nameplate: Dictionary = _mob_nameplates.get(mob_id, {})
 	if nameplate.is_empty():
-		return Vector2.INF
+		return Rect2()
 	var label: Label3D = nameplate.get("label", null)
 	if label == null or not is_instance_valid(label):
-		return Vector2.INF
-	var camera: Camera3D = _camera
-	if camera == null:
-		return Vector2.INF
-	var world_position: Vector3 = label.global_position
-	if camera.is_position_behind(world_position):
-		return Vector2.INF
-	return camera.unproject_position(world_position)
+		return Rect2()
+	var box: AABB = label.get_aabb()
+	if box.size.length() <= 0.0:
+		return Rect2()
+	var result: Rect2 = Rect2()
+	var has_point: bool = false
+	for corner_x: float in [box.position.x, box.end.x]:
+		for corner_y: float in [box.position.y, box.end.y]:
+			for corner_z: float in [box.position.z, box.end.z]:
+				var world_point: Vector3 = (
+					label.global_transform * Vector3(corner_x, corner_y, corner_z)
+				)
+				if camera.is_position_behind(world_point):
+					return Rect2()
+				var screen_point: Vector2 = camera.unproject_position(world_point)
+				if not has_point:
+					result = Rect2(screen_point, Vector2.ZERO)
+					has_point = true
+				else:
+					result = result.expand(screen_point)
+	return result
+
 
 
 ## Returns how far the body of a mob is from the camera.
@@ -941,6 +973,9 @@ func _start_corpse(key: String, view: Node3D) -> void:
 	view.visible = true
 	_set_body_color(view, CORPSE_COLOR)
 	_set_flash(view, 0.0)
+	# The body falls to one side, so the corpse of a mob does not look like a
+	# copy of the body of another mob.
+	view.rotation.z = deg_to_rad(_corpse_lean(mob_id))
 
 
 ## Brings the body of a mob back to life.
@@ -957,6 +992,17 @@ func _end_corpse(key: String, view: Node3D) -> void:
 	var color: Color = _mob_body_colors.get(mob_id, Color(0.22, 0.58, 0.28))
 	_set_body_color(view, color)
 	_set_flash(view, 0.0)
+	view.rotation.z = 0.0
+
+
+## Returns the lean of the body of a defeated mob.
+##
+## The lean is counted from the name of the mob, so the same mob always falls
+## in the same way and the world looks the same in every run.
+func _corpse_lean(mob_id: String) -> float:
+	var seed_value: int = absi(mob_id.hash())
+	var ratio: float = float(seed_value % 1000) / 1000.0
+	return (ratio * 2.0 - 1.0) * CORPSE_LEAN_DEGREES
 
 
 ## Sets the color of the body of a view.

@@ -16,7 +16,26 @@ const ConnectionOptionsType: GDScript = preload("res://shared/net/connection_opt
 const QuestProgressReporterType: GDScript = preload("res://client/scripts/quest_progress_reporter.gd")
 const NpcGreetingTrackerType: GDScript = preload("res://client/scripts/npc_greeting_tracker.gd")
 
+## The distance of the panels of the interface from the edge of the screen.
+const PANEL_MARGIN: float = 24.0
+## The width of the column of the panels on the right of the screen.
+const RIGHT_COLUMN_WIDTH: float = 300.0
+## The place of the topmost panel of the column on the right.
+const RIGHT_COLUMN_TOP: float = 76.0
+## The height of the tracker of the quests.
+const TRACKER_HEIGHT: float = 224.0
+## The width of the column of the panels on the left of the screen.
+const LEFT_COLUMN_WIDTH: float = 436.0
+## The place of the journal of the quests under the frame of the character.
+const LEFT_COLUMN_TOP: float = 140.0
+## The height of the journal of the quests.
+const LOG_HEIGHT: float = 156.0
+## The width and the height of the list of the zones.
+const ZONE_PANEL_WIDTH: float = 276.0
+const ZONE_PANEL_HEIGHT: float = 148.0
+
 @onready var status_label: Label = $StatusCanvas/StatusPanel/StatusLabel
+@onready var status_panel: PanelContainer = $StatusCanvas/StatusPanel
 @onready var hint_label: Label = $StatusCanvas/HintLabel
 @onready var hint_panels_label: Label = $StatusCanvas/HintPanelsLabel
 @onready var camera_rig: CameraRig = $CameraRig
@@ -140,6 +159,8 @@ func _ready() -> void:
 	_setup_camera_defaults()
 	_build_landscape()
 	_build_interface()
+	_layout_interface()
+	get_viewport().size_changed.connect(_layout_interface)
 
 	hint_label.text = tr("controls_hint")
 	hint_panels_label.text = tr("controls_hint_panels")
@@ -255,6 +276,109 @@ func _build_interface() -> void:
 	)
 	_move_marker.name = "MoveMarker"
 	add_child(_move_marker)
+
+
+## Lays the panels of the interface out on the screen.
+##
+## Every panel has a place of its own, so no panel covers another one and the
+## frame of the character stays clear. The places are counted from the size of
+## the window, so the interface keeps its shape when the window is resized.
+func _layout_interface() -> void:
+	var screen: Vector2 = get_viewport().get_visible_rect().size
+	if screen.x <= 0.0 or screen.y <= 0.0:
+		return
+	var right_column: float = screen.x - RIGHT_COLUMN_WIDTH - PANEL_MARGIN
+	# The tracker of the quests and the window of the items stand in one
+	# column on the right, one under the other.
+	_set_panel_rect(
+		quest_tracker_panel,
+		right_column,
+		RIGHT_COLUMN_TOP,
+		RIGHT_COLUMN_WIDTH,
+		TRACKER_HEIGHT,
+	)
+	var inventory_top: float = RIGHT_COLUMN_TOP + TRACKER_HEIGHT + 8.0
+	_set_panel_rect(
+		inventory_panel,
+		right_column,
+		inventory_top,
+		RIGHT_COLUMN_WIDTH,
+		screen.y - inventory_top - 100.0,
+	)
+	# The journal of the quests stands under the frame of the character, so it
+	# does not cover it.
+	_set_panel_rect(
+		quest_log_panel,
+		PANEL_MARGIN,
+		LEFT_COLUMN_TOP,
+		LEFT_COLUMN_WIDTH,
+		LOG_HEIGHT,
+	)
+	# The list of the zones shares the column with the journal, and it only
+	# takes its place when it is open.
+	var chat_top: float = LEFT_COLUMN_TOP + LOG_HEIGHT + 8.0
+	if zone_panel.visible:
+		_set_panel_rect(
+			zone_panel,
+			PANEL_MARGIN,
+			chat_top,
+			ZONE_PANEL_WIDTH,
+			ZONE_PANEL_HEIGHT,
+		)
+		chat_top += ZONE_PANEL_HEIGHT + 8.0
+	_set_panel_rect(
+		chat_panel,
+		PANEL_MARGIN,
+		chat_top,
+		LEFT_COLUMN_WIDTH,
+		screen.y - chat_top - 120.0,
+	)
+	# The line of the last action stands in the middle of the top of the
+	# screen, so the window of the dialogue does not cover it.
+	var status_left: float = 600.0
+	var status_right: float = screen.x - 440.0
+	if status_right - status_left < 280.0:
+		status_left = screen.x * 0.5 - 140.0
+		status_right = status_left + 280.0
+	_set_panel_rect(
+		status_panel,
+		status_left,
+		66.0,
+		status_right - status_left,
+		36.0,
+	)
+	# The window of the dialogue stands over the world and leaves the action
+	# bar free.
+	_set_panel_rect(
+		npc_dialog_panel,
+		screen.x * 0.5 - 260.0,
+		screen.y - 430.0,
+		520.0,
+		290.0,
+	)
+
+
+## Places one panel of the interface on the screen.
+##
+## The panel keeps the place it is given, so the panels of the interface never
+## cover each other.
+func _set_panel_rect(
+	panel: Control,
+	left: float,
+	top: float,
+	width: float,
+	height: float,
+) -> void:
+	if panel == null:
+		return
+	panel.anchor_left = 0.0
+	panel.anchor_top = 0.0
+	panel.anchor_right = 0.0
+	panel.anchor_bottom = 0.0
+	panel.offset_left = left
+	panel.offset_top = top
+	panel.offset_right = left + width
+	panel.offset_bottom = top + height
 
 
 ## Collects the positions of the NPCs and the mobs, so that no prop is placed
@@ -853,6 +977,9 @@ func _toggle_chat_panel() -> void:
 ## Toggles the zone panel.
 func _toggle_zone_panel() -> void:
 	zone_panel.visible = not zone_panel.visible
+	# The list of the zones takes a place of its own, so the panels around it
+	# move away from it.
+	_layout_interface()
 
 
 ## Asks the server to move the player to another zone.
@@ -1991,6 +2118,9 @@ func _advance_scripted_demo(delta: float) -> void:
 				return
 			_demo_mob_id = target_mob_id
 			_demo_log_line("ATTACK mob=%s" % target_mob_id)
+			# The window of the dialogue is closed before the fight, so the fight
+			# is seen without a window over it.
+			npc_dialog_panel.hide_panel()
 			_begin_auto_attack(target_mob_id)
 			_demo_goto("fight")
 		"fight":

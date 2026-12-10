@@ -29,6 +29,11 @@ func push_message(message: String) -> void:
 	var label: Label = Label.new()
 	label.name = "LogLine"
 	label.text = message
+	# The text of a line stays inside the panel, so it does not run over the
+	# frame of the character.
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	label.custom_minimum_size = Vector2(0.0, 0.0)
 	label.add_theme_color_override("font_color", Color(0.88, 0.93, 1.0))
 	label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.85))
 	label.add_theme_constant_override("shadow_offset_x", 1)
@@ -41,13 +46,31 @@ func push_message(message: String) -> void:
 		oldest.queue_free()
 
 
+## Builds the background of the log.
+##
+## The background is dark and see-through, so the log keeps its own place over
+## the world and the world is still seen through it.
+func _build_backdrop() -> StyleBoxFlat:
+	var backdrop: StyleBoxFlat = StyleBoxFlat.new()
+	backdrop.bg_color = Color(0.05, 0.06, 0.09, 0.68)
+	backdrop.border_color = Color(0.55, 0.66, 0.85, 0.45)
+	backdrop.set_border_width_all(1)
+	backdrop.set_corner_radius_all(6)
+	backdrop.content_margin_left = 10.0
+	backdrop.content_margin_right = 10.0
+	backdrop.content_margin_top = 8.0
+	backdrop.content_margin_bottom = 8.0
+	return backdrop
+
+
 ## Builds the layout of the log.
 func _ensure_layout() -> void:
 	if _rows != null:
 		return
-	# The log floats over the world without a frame of its own, so it never
-	# hides the play area.
-	add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	# The log stands in a place of its own, so it has a frame of its own: the
+	# lines of the log stay readable over the world.
+	add_theme_stylebox_override("panel", _build_backdrop())
+	clip_contents = true
 	var root: VBoxContainer = VBoxContainer.new()
 	root.name = "LogRoot"
 	root.add_theme_constant_override("separation", 2)
