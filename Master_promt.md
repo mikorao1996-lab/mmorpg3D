@@ -53,30 +53,58 @@
 10. Прежде чем усложнять — спроси, нужно ли это для 50 CCU. Обычно нет.
 
 ## СТРУКТУЯ РЕПОЗИТОРИЯ (соблюдать буквально)
-Корень репозитория:
+Корень репозитория — фактическое состояние на текущий момент:
 ```
 ├── project.godot
 ├── shared/                  # код, исполняемый И клиентом И сервером
-│   ├── protocol/            # opcodes, кодек, схемы пакетов, версия протокола
-│   ├── sim/                 # детерминированная симуляция движения
-│   └── data/                # модели данных + реестры (ItemDef, AbilityDef…)
+│   ├── protocol/            # protocol_constants.gd, packet_codec.gd
+│   ├── sim/                 # movement_simulation.gd
+│   ├── data/                # game_data_registry.gd, simulation_config.gd, zone_content.gd
+│   ├── net/                 # connection_options.gd (адрес и порт сервера)
+│   └── logging/             # project_logger.gd
 ├── client/
-│   ├── scenes/              # main, login, char_select, world, ui/
+│   ├── scenes/              # main.tscn — единственная сцена клиента
 │   ├── scripts/             # net, prediction, interpolation, controllers, ui
-│   └── autoload/            # ClientNet, EventBus, GameConfig, Ui
+│   └── shaders/             # terrain, water, foliage, character
 ├── server/
-│   ├── main/                # ServerMain.tscn + bootstrap (headless entry)
-│   ├── net/                 # listener, session, rate limit, packet router
-│   ├── world/               # zone, entity registry, interest management, spawner
-│   ├── systems/             # combat, loot, inventory, quests, chat, persistence
-│   └── db/                  # pool, migrations, repositories
-├── resources/data/          # items.json, abilities.json, mobs.json, quests.json…
-├── assets/                  # art/, audio/, shaders/ (Git LFS)
-├── tests/                   # unit/ (GUT), integration/, bots/ (load)
-├── tools/                   # редакторы данных, экспортеры, скрипты деплоя
-├── deploy/                  # Dockerfile.server, docker-compose.yml, .env.example
-└── docs/                    # protocol.md, architecture.md, decisions/ (ADR)
+│   ├── main/                # server_main.tscn + server_main.gd (headless entry)
+│   ├── net/                 # server_listener.gd, server_session.gd
+│   ├── world/               # server_world.gd, server_zone.gd
+│   ├── systems/             # combat, loot, inventory, quests, chat, party, persistence
+│   └── db/                  # character_storage.gd, character_repository.gd, migrations/
+├── native/                  # C++ GDExtension
+│   ├── postgres/            # драйвер PostgreSQL (libpq), SConstruct
+│   └── godot-cpp/           # сабмодуль с биндингами
+├── resources/
+│   ├── data/                # items.json, abilities.json, mobs.json, quests.json…
+│   └── translations/        # bootstrap.csv (ru/en)
+├── tests/
+│   ├── unit/                # unit-тесты, runner run_unit_tests.gd
+│   ├── integration/         # loopback-сценарии (*.tscn + скрипты)
+│   ├── support/             # in_memory_character_repository.gd
+│   └── fixtures/            # сцены-фикстуры
+├── tools/                   # скрипты запуска сервера и клиента
+├── docs/                    # protocol.md, architecture.md, data_registries.md, plan.md
+└── build/                   # сборка экспорта (в .gitignore)
 ```
+
+Замечания по фактическому состоянию:
+- `client/autoload/` не существует. `ClientNet` создаётся как дочерний узел
+  в `client/scripts/main.gd`, а не через autoload; глобальные синглтоны
+  клиента пока не введены.
+- `assets/` не существует. Персонажи строятся процедурно
+  (`client/scripts/character_mesh_builder.gd`), шейдеры лежат в `client/shaders/`.
+  README допускает необязательный `assets/characters/base_character.glb`.
+- `deploy/` не существует: Dockerfile.server и docker-compose.yml ещё не
+  добавлены.
+- `tests/bots/` не существует: нагрузочного бота на 50 CCU пока нет.
+- `docs/decisions/` не существует: ADR-файлы ещё не заведены.
+- `native/` — обязательная часть проекта: нативный драйвер PostgreSQL
+  собирается через SCons (`native/postgres/SConstruct`).
+- Факт по зонам: в `resources/data/simulation.json` описаны две зоны
+  (`starter` и `dungeon`), переход между ними реализован и закрыт в блоке P1
+  (см. `docs/plan.md`). Ограничение «одна зона» из раздела SCOPE в коде
+  сейчас не выполняется.
 
 ## ПРАВИЛА КОДА
 - Только актуальный Godot 4 API: instantiate(), @export, @onready,

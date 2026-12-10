@@ -91,8 +91,17 @@ File: `resources/data/progression.json`
 - `max_health`, `max_resource`, and `attack_multiplier` are finite numbers > 0;
   `defense` is a finite number >= 0.
 - On level-up, maximum stats and combat multipliers change according to the
-  table, while current health/resource percentages are preserved. Experience
-  and level are currently session-only and are not persisted across disconnects.
+  table, while current health/resource percentages are preserved.
+- Experience and level are persisted. The exported state of a character carries
+  the level and the experience (`server/systems/character_state_system.gd:92`),
+  the session service stores them
+  (`server/systems/character_session_service.gd:150`), and the repository writes
+  them into the row of the character (`server/db/character_repository.gd:26`).
+  A restored character keeps them
+  (`server/systems/character_state_system.gd:25`), and the loopback scenario
+  checks the round trip: the stored character holds the experience
+  (`tests/integration/persistence_loopback.gd:145`) and the returned snapshot
+  reports it again (`tests/integration/persistence_loopback.gd:186`).
 
 ## Quests
 
@@ -146,7 +155,12 @@ File: `resources/data/simulation.json`
   mobs, the NPCs, and the drops.
 - `zone_ids`: the identifiers of the zones of the world. Every zone has a
   description in `zones`.
-- `zones`: the content of every zone of the world. A zone describes:
+- `zones`: the content of every zone of the world. The key belongs to the
+  configuration of the world rather than to a registry, and the zone content
+  is shared: the server builds a zone from its own description
+  (`server/world/server_world.gd:23`), and the client reads the same
+  description to list the zones (`client/scripts/zone_panel.gd:44`). A zone
+  describes:
   - `name_key`: the translation key of the name of the zone.
   - `mob_types`: the mob types the zone holds.
   - `npc_ids`: the NPCs the zone holds. A zone with an empty list is a zone
@@ -155,6 +169,22 @@ File: `resources/data/simulation.json`
     type. A mob type without its own positions keeps the positions of the mob
     registry, so the hub shares the layout of the registry and another zone
     lays its own mobs out.
+- The rule of the zones: every zone of `zone_ids` needs a description in
+  `zones`, and the description has to be usable.
+  - The zone has to be an object that lists its `mob_types` and its `npc_ids`;
+    both lists hold non-empty strings.
+  - `mob_positions` is optional. When it is there, every key of it has to be a
+    mob type the zone holds, and every position is three numbers.
+  - The content has to refer to known content: a `mob_types` entry has to exist
+    in the mob registry, and an `npc_ids` entry has to exist in the NPC
+    registry.
+  - The config is checked at the load, and a broken zone stops the load of the
+    config (`shared/data/simulation_config.gd:34`,
+    `shared/data/simulation_config.gd:50`). The references to the registries
+    are checked by `ZoneContent.validate()`
+    (`shared/data/zone_content.gd:76`), and the server reports an unknown mob
+    type or an unknown NPC while it builds a zone
+    (`shared/data/zone_content.gd:46`, `server/systems/npc_system.gd:24`).
 - `terrain_seed` and `prop_seed`: the seeds of the generated landscape; every
   client shows the same terrain and the same props.
 - `terrain_extent`: the half size of the generated terrain mesh.
@@ -187,5 +217,18 @@ registry again for every trade.
 
 `GameDataRegistry.load_all()` returns dictionaries keyed by entry ID under
 `items`, `abilities`, `mobs`, `progression`, `quests`, `npcs`, and `vendors`.
-These are initial schema contracts; database persistence and the chat system
-are separate Phase 5 work.
+These are the schema contracts of the registries.
+
+Both the database persistence and the chat are implemented:
+
+- The persistence lives in `server/db/`. The repositories are
+  `server/db/character_repository.gd` for PostgreSQL and
+  `server/db/memory_character_repository.gd` for the in-memory fallback, the
+  storage picks between them (`server/db/character_storage.gd:48`), and the
+  migrations of the table are `server/db/migrations/0001_create_characters.sql`
+  and `server/db/migrations/0002_character_progress.sql`
+  (`server/db/database_migrations.gd:3`).
+- The chat lives in `server/systems/chat_system.gd` and
+  `server/systems/party_system.gd`. The server decides who receives a message
+  (`server/world/server_world.gd:50`), and the loopback scenario
+  `tests/integration/chat_loopback.tscn` walks the zone and the party channel.
