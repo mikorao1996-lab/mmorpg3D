@@ -564,16 +564,16 @@ costs about two seconds of CPU. The same scenario without the pause is the
 burst: all 50 bots connect at once. The numbers of the two runs, on the same
 machine, with the same scenario:
 
-| Metric | Before (HEAD `449789e`) | After (the worker pool) |
-|---|---|---|
-| Bots logged in | 3 of 50 | 12 of 50 |
-| Bots lost with a handshake timeout | 47 | 38 |
-| Login phase | 60.4 s | 60.4 s |
-| Handshake, median / p95 | 11725 / 11780 ms | 4902 / 7341 ms |
-| Key exchange, median | 1550 ms | 1382 ms |
-| Hello (password and character), median | 9438 ms | 2946 ms |
-| Server CPU, login phase | 53.4 % | 163.5 % |
-| Server memory, peak | 99.4 MB | 100.9 MB |
+| Metric | Before (HEAD `449789e`) | After (the worker pool) | After (the native module) |
+|---|---|---|---|
+| Bots logged in | 3 of 50 | 12 of 50 | **50 of 50** |
+| Bots lost with a handshake timeout | 47 | 38 | 0 |
+| Login phase | 60.4 s | 60.4 s | **6.8 s** |
+| Handshake, median / p95 | 11725 / 11780 ms | 4902 / 7341 ms | 3125 / 4323 ms |
+| Key exchange, median | 1550 ms | 1382 ms | 1561 ms |
+| Hello (password and character), median | 9438 ms | 2946 ms | 1052 ms |
+| Server CPU, login phase | 53.4 % | 163.5 % | 420.7 % |
+| Server memory, peak | 99.4 MB | 100.9 MB | 104.4 MB |
 
 The burst is four times better and still does not pass: the main thread is
 no longer the bottleneck, but the work of a login is about 2.3 seconds of
@@ -584,10 +584,21 @@ of 10 seconds the server serves 12 to 18 logins. Twelve threads are worse
 than six: the 50 bot processes take the same cores, and a run with 12 threads
 logged in 0 of 50 bots.
 
-To log 50 of 50 in, the cryptography has to leave GDScript: X25519 and
-PBKDF2 inside the GDExtension next to the PostgreSQL driver would turn the
-115 core-seconds into a fraction of a second. The pause between the starts
-of the bots stays the way to fill 50 clients without the burst.
+The cryptography has left GDScript: the native module of `native/crypto`
+runs X25519 and PBKDF2-HMAC-SHA256 in C++, and the same burst now logs in
+50 bots of 50 in 6.8 seconds, without a lost bot and without a handshake
+timeout. The measurement of one login of the arithmetic
+(`tools/bench_login_scaling.gd`, 28 logical processors) tells the same:
+
+| Backend | 1 thread | 6 threads | 12 threads |
+|---|---|---|---|
+| GDScript | 2210 ms per login, 0.45 logins/s | 548 ms per login, 1.83 logins/s | 1198 ms per login, 0.84 logins/s |
+| Native module | **564 ms per login, 1.77 logins/s** | **102 ms per login, 9.79 logins/s** | **53 ms per login, 18.99 logins/s** |
+
+The control run of the same scenario on the GDScript of the same machine
+logged in 16 bots of 50 and lost 34 of them with a handshake timeout, so
+the gap is the backend and not the scenario. The pause between the starts
+of the bots stays a good way to fill 50 clients without the burst.
 
 ## The release build of the server
 
@@ -600,9 +611,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_server.ps1
 ```
 
 The script builds the native driver of PostgreSQL for the release template,
-exports the project with the preset `Headless Server`, and writes the file
-`override.cfg` next to the executable. The file names the scene of the server,
-so the exported server starts the server and not the client.
+builds the native module of the cryptography for the release template, exports
+the project with the preset `Headless Server`, and writes the file `override.cfg`
+next to the executable. The file names the scene of the server, so the
+exported server starts the server and not the client.
 
 The build lands in `build/server`, and the server runs from there:
 
@@ -633,6 +645,67 @@ $env:MMORPG3D_DB_MODE = "postgres"
 
 Without the native driver the exported server keeps the characters in the
 memory, and it says so in the log of the start.
+
+### The native cryptography of the server
+
+The handshake of the server costs about two seconds of arithmetic: the hash
+of the password with PBKDF2-HMAC-SHA256 (600 000 iterations) and three
+scalar multiplications of X25519. The project carries two implementations of
+that arithmetic: the GDScript of the project (`shared/protocol/x25519.gd`
+and `server/crypto/crypto_backend.gd`) and a native module of C++ in
+`native/crypto`, which is constant time and much faster. Both give the same
+bytes, so the choice of the backend does not change the protocol of version
+11 and does not change the hashes in the database.
+
+`tools/build_server.ps1` builds the module before the export, with the same
+call it uses for the driver of PostgreSQL:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File native/crypto/build_all.ps1 -Target template_release
+```
+
+The build of the module needs Visual Studio C++ Build Tools, Python with
+SCons, and the submodule `native/godot-cpp`. The script of the module finds
+the developer prompt of Visual Studio and the Python of the machine by
+itself, and it fails when the library is not on the disk. The exported
+server loads the library from the file
+`native/crypto/bin/windows/mmorpg3d_crypto.windows.template_release.x86_64.dll`,
+and the build puts that file next to the executable, in `build/server`.
+
+The preset `Headless Server` excludes the sources of the module
+(`native/crypto/src/*`), so the C++ files and the object files of the build
+do not go into the pack, while the file `crypto.gdextension` and the library
+itself do.
+
+#### The modes of the backend
+
+The mode comes from the argument `--crypto-mode=` or from the environment
+variable `MMORPG3D_CRYPTO_MODE`:
+
+| Mode | What it does |
+|---|---|
+| `auto` (the default) | takes the native module when it is there and the GDScript otherwise |
+| `native` | asks for the native module and falls back to the GDScript with an error in the log, so a missing build never keeps the server from starting |
+| `gdscript` | always takes the GDScript of the project |
+
+The command line wins over the environment, and the arguments of the engine
+and the arguments of the project work the same way: `godot --crypto-mode=gdscript`
+and `godot -- --crypto-mode=gdscript` say the same thing. The script
+`tools/run_server.ps1` has the parameter `-CryptoMode` for the same setting.
+
+The log of the start of the server names the backend:
+
+```
+[INFO] Crypto backend: native (asked for: auto)
+```
+
+Without the module the server starts on the GDScript and says so, and it
+does not fall down:
+
+```
+[INFO] Crypto backend: gdscript (asked for: native)
+[ERROR] The native crypto module is not there; the server uses the GDScript implementation
+```
 
 ### The check of the persistence of a character
 

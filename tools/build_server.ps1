@@ -7,11 +7,15 @@ The script exports the server of the project with the preset "Headless Server",
 so the server runs as its own executable without the editor. The export uses
 the export templates of Godot 4.7.2 that are installed on the machine.
 
-The build has three parts:
+The build has four parts:
 
 - the native driver of PostgreSQL is built for the release template, so the
   exported server can reach the database (the driver is optional: without it
   the server keeps the characters in the memory);
+- the native module of the cryptography is built for the release template, so
+  the handshake of the server runs in C++ and not in GDScript (the module is
+  optional as well: without it the server keeps the GDScript and says so in
+  the log of the start);
 - the project is exported with the preset "Headless Server";
 - the file override.cfg is written next to the executable, so the server
   starts the scene of the server instead of the scene of the client.
@@ -27,8 +31,10 @@ the first Godot 4.7 executable that the script finds.
 The directory of the build. The default is build/server inside the project.
 
 .PARAMETER SkipNativeBuild
-Skips the build of the native driver, so the script only exports the
-project. The exported server then keeps the characters in the memory.
+Skips the build of the native modules (the driver of PostgreSQL and the
+module of the cryptography), so the script only exports the project. The
+exported server then keeps the characters in the memory and the handshake
+of the GDScript.
 
 .PARAMETER Debug
 Exports the debug template instead of the release template.
@@ -126,6 +132,62 @@ function Build-NativeDriver {
 }
 
 
+## Builds the native module of the cryptography for the release template.
+##
+## The module is a GDExtension of C++, and the exported server loads the
+## build of the release template. The script of the module finds the shell of
+## the developer prompt of Visual Studio and the Python of the machine by
+## itself, and it checks that the library named in the .gdextension is on
+## disk, so a build that did not write the library fails here and not later
+## in the export.
+function Build-NativeCrypto {
+    $script = Join-Path $projectPath "native\crypto\build_all.ps1"
+    if (-not (Test-Path $script)) {
+        Write-Host "Native: skipped (the module of the cryptography is not in the project)"
+        return
+    }
+
+    Write-Host "Native: building the module of the cryptography for the release template"
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $script -Target template_release
+    if ($LASTEXITCODE -ne 0) {
+        throw "The build of the module of the cryptography failed."
+    }
+}
+
+
+## Checks that the library of the cryptography is in the export.
+##
+## The exported server falls back to the GDScript when the module is missing,
+## and the fallback is only visible in the log of the start, so the build
+## checks the file of the export itself and names it.
+function Test-ExportedCrypto {
+    $extensionPath = Join-Path $projectPath "native\crypto\crypto.gdextension"
+    if (-not (Test-Path $extensionPath)) {
+        return ""
+    }
+    foreach ($line in Get-Content $extensionPath) {
+        if (-not $line.StartsWith("windows.release.x86_64 ")) {
+            continue
+        }
+        $parts = $line.Split("=")
+        if ($parts.Count -lt 2) {
+            continue
+        }
+        $library = $parts[1].Trim().Trim('"')
+        $name = Split-Path $library -Leaf
+        $exported = Join-Path $OutputDirectory $name
+        if (Test-Path $exported) {
+            Write-Host "Native: the module of the cryptography is in the export ($name)"
+            return $exported
+        }
+        Write-Host "Native: the module of the cryptography is NOT in the export ($name)"
+        Write-Host "Native: the server of this export runs the handshake in GDScript"
+        return ""
+    }
+    return ""
+}
+
+
 $godotExecutable = Resolve-GodotPath -RequestedPath $GodotPath
 $executablePath = Join-Path $OutputDirectory "mmorpg3d-server.exe"
 
@@ -134,6 +196,7 @@ Write-Host "Output: $OutputDirectory"
 
 if (-not $SkipNativeBuild) {
     Build-NativeDriver
+    Build-NativeCrypto
 }
 
 New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
@@ -157,6 +220,8 @@ $overridePath = Join-Path $OutputDirectory "override.cfg"
 $overrideContent = "[application]" + [Environment]::NewLine + [Environment]::NewLine +
 'run/main_scene="res://server/main/server_main.tscn"' + [Environment]::NewLine
 [System.IO.File]::WriteAllText($overridePath, $overrideContent, (New-Object System.Text.UTF8Encoding($false)))
+
+$cryptoLibrary = Test-ExportedCrypto
 
 Write-Host "Server: $executablePath"
 Write-Host "Run:    $executablePath --headless"

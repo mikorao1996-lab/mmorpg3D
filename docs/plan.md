@@ -1204,3 +1204,111 @@ Windows, 28 логических процессоров, 16 ГБ ОЗУ, сер�
 - У моделей мобов нет скелета: клипы крутят пивоты, как и у персонажей.
 - NPC по-прежнему рисуются процедурно: своего файла модели у них нет.
 - Сценарии нагрузки и релизной сборки не трогались.
+
+## Актуализация 2026-12-10: нативная криптография в релизной сборке
+
+Ветка `feature/native-crypto` (коммиты `8ed3bd7`, `21c20a3`) слита в
+`feature/release-postgres` merge-коммитом `8c919ea`: без исходников
+`native/crypto` вызов сборки модуля из `tools/build_server.ps1` невозможен, а
+требование «сервер пишет в лог `Crypto backend: native`» нельзя проверить
+живьём на ветке без модуля. Конфликты слияния: `tools/bench_login_scaling.gd.uid`
+(add/add) решён в пользу `feature/native-crypto` (там менялся сам `.gd`),
+`tests/unit/run_unit_tests.gd` решён в пользу обоих — сохранены
+`AccountRepositoryTest` и `NativeCryptoTest`/`CryptoBackendTest`. Протокол v11,
+опкоды, криптопараметры (PBKDF2-HMAC-SHA256, 600 000 итераций, соль 32 байта,
+формат `pbkdf2_sha256$<iterations>$<hash>`), лимиты сервера и реестры данных не
+менялись.
+
+### Что изменилось в сборке
+
+- `tools/build_server.ps1` — новая функция `Build-NativeCrypto` вызывает
+  `powershell -NoProfile -ExecutionPolicy Bypass -File native/crypto/build_all.ps1 -Target template_release`,
+  тем же приёмом, что и драйвер PostgreSQL (`Build-NativeDriver`). Вызов стоит
+  в блоке `if (-not $SkipNativeBuild)`, поэтому `-SkipNativeBuild` теперь
+  пропускает оба нативных модуля. Новая функция `Test-ExportedCrypto` читает
+  `native/crypto/crypto.gdextension`, берёт строку `windows.release.x86_64` и
+  проверяет, что библиотека лежит рядом с исполняемым файлом в `build/server`;
+  если её нет, сборка печатает, что модуля в экспорте нет, и предупреждает, что
+  сервер этой сборки считает рукопожатие в GDScript. Справка скрипта переписана
+  с «three parts» на «four parts».
+- `export_presets.cfg` — пресет `Headless Server`: `native/crypto/**` исключением
+  не был и не стал, библиотека лежит в `native/crypto/bin/windows/` и попадает в
+  экспорт. Добавлено узкое исключение `native/crypto/src/*` (исходники и
+  объектные файлы сборки модуля в пак не нужны). `native/postgres/src/*` и
+  `native/godot-cpp/*` исключены, как и прежде.
+- `native/crypto/src/.gdignore` (новый) — редактор Godot больше не сканирует
+  папку с исходниками C++, и из лога экспорта ушли ошибки вида
+  `Couldn't read OBJ file 'res://native/crypto/src/*.obj'` (редактор принимал
+  объектные файлы сборки за OBJ-меши).
+
+### Фактический результат экспорта
+
+`tools/build_server.ps1` — код выхода `0`. В `build/server`:
+`mmorpg3d-server.exe` (109 127 680 байт), `mmorpg3d-server.pck` (767 624),
+`mmorpg3d_crypto.windows.template_release.x86_64.dll` (307 200),
+`mmorpg3d_postgres.windows.template_release.x86_64.dll` (392 704), `libpq.dll`,
+`override.cfg` (70 байт, без BOM).
+
+Живая проверка `build/server/mmorpg3d-server.exe --headless` с базой PostgreSQL
+и режимом криптографии `auto`:
+
+```
+[INFO] Crypto backend: native (asked for: auto)
+[INFO] Character storage: PostgreSQL (connection and migrations are ready)
+[INFO] Server bootstrap initialized
+[INFO] ENet server listening on port 7803
+```
+
+### Фолбэк без модуля
+
+Библиотека убрана из `build/server`, запрошен режим `native`: сервер поднялся и
+не упал — осталась GDScript-реализация с явным предупреждением:
+
+```
+[INFO] Crypto backend: gdscript (asked for: native)
+[ERROR] The native crypto module is not there; the server uses the GDScript implementation
+[INFO] ENet server listening on port 7804
+```
+
+### Измерения
+
+Стоимость одного логина (`tools/bench_login_scaling.gd`, Windows, 28 логических
+процессоров): мс на логин и логинов в секунду.
+
+| Потоки пула | GDScript | Нативный модуль |
+|---|---|---|
+| 1 | 2210 мс, 0.45 логина/с | **564 мс, 1.77 логина/с** |
+| 6 | 548 мс, 1.83 логина/с | **102 мс, 9.79 логина/с** |
+| 12 | 1198 мс, 0.84 логина/с | **53 мс, 18.99 логина/с** |
+
+Залп из 50 ботов без паузы (`tools/run_load_test.ps1 -BotCount 50
+-StaggerMilliseconds 0`, сервер в режиме `memory`, тот же сценарий):
+
+| Метрика | GDScript | Нативный модуль |
+|---|---|---|
+| Залогинилось ботов | 16 из 50 | **50 из 50** |
+| Провалилось с таймаутом рукопожатия | 34 | **0** |
+| Фаза входов | 300.9 с | **6.8 с** |
+| Рукопожатие, медиана / p95 | 6848 / 10406 мс | 3125 / 4323 мс |
+| Обмен ключами, медиана | 1609 мс | 1561 мс |
+| Hello (пароль и персонаж), медиана | 2827 мс | 1052 мс |
+| CPU сервера, фаза входов | 39.2 % | 420.7 % |
+| Память сервера, пик | 103.6 МБ | 104.4 МБ |
+
+Итог: узкое место залпа было в суммарном CPU криптографии, и нативный модуль
+его снимает — 50 логинов больше не стоят ≈115 ядро-секунд, а ≈7 секунд
+ожидания. Пул потоков остаётся нужным: с чистым GDScript он даёт 12–18 логинов
+за окно handshake timeout, с нативным модулем окно перестаёт быть ограничением.
+
+### Что осталось
+
+- Linux-библиотека модуля (`linux.debug`/`linux.release` в `crypto.gdextension`)
+  не собрана: на этой машине нет Linux-тулчейна, Linux-деплой и нагрузка на
+  Linux-VPS с PostgreSQL по-прежнему не проверялись.
+- Замеры сделаны на Windows в режиме `memory`; режим `postgres` под нагрузкой
+  не измерялся.
+- Число логинов в секунду на нативном модуле измерено на 28 логических
+  процессорах; на машине с другим числом ядер кривая другая.
+- Режим `native` при отсутствии модуля пишет ошибку в лог, но сервер не
+  останавливает: это сделано намеренно, сервер без сборки модуля должен
+  подниматься.
