@@ -7,6 +7,7 @@ const ProtocolConstantsType: GDScript = preload("res://shared/protocol/protocol_
 const CharacterStorageType: GDScript = preload("res://server/db/character_storage.gd")
 const ConnectionOptionsType: GDScript = preload("res://shared/net/connection_options.gd")
 const CharacterSessionServiceType: GDScript = preload("res://server/systems/character_session_service.gd")
+const CryptoBackendType: GDScript = preload("res://server/crypto/crypto_backend.gd")
 
 var server_listener: RefCounted
 var server_world: RefCounted
@@ -23,6 +24,15 @@ func _ready() -> void:
 	var display_server_name: String = DisplayServer.get_name().to_lower()
 	if display_server_name != "headless":
 		push_error("Server must be launched with --headless")
+		get_tree().quit(2)
+		return
+
+	# The arithmetic of the handshake runs in the native module of the
+	# project when it is there, and in the GDScript of the project
+	# otherwise. The module is loaded here, in the thread of the server,
+	# before the pool of the threads of the handshake starts.
+	var crypto_backend: Dictionary = CryptoBackendType.prepare()
+	if crypto_backend.is_empty():
 		get_tree().quit(2)
 		return
 

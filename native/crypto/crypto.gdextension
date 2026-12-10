@@ -1,0 +1,11 @@
+[configuration]
+
+entry_symbol = "crypto_extension_init"
+compatibility_minimum = "4.7"
+
+[libraries]
+
+windows.debug.x86_64 = "res://native/crypto/bin/windows/mmorpg3d_crypto.windows.template_debug.x86_64.dll"
+windows.release.x86_64 = "res://native/crypto/bin/windows/mmorpg3d_crypto.windows.template_release.x86_64.dll"
+linux.debug.x86_64 = "res://native/crypto/bin/linux/libmmorpg3d_crypto.linux.template_debug.x86_64.so"
+linux.release.x86_64 = "res://native/crypto/bin/linux/libmmorpg3d_crypto.linux.template_release.x86_64.so"

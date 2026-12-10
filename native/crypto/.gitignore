@@ -1,0 +1,4 @@
+/bin/
+/src/*.obj
+/src/*.obj.import
+/.sconsign.dblite

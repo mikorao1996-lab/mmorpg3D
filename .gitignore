@@ -3,6 +3,7 @@
 *.tmp
 *.translation
 .env
+.env.local
 /native/postgres/bin/
 /native/postgres/src/*.obj
 /native/postgres/src/*.obj.import
