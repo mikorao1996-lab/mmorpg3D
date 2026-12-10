@@ -27,7 +27,8 @@ File: `resources/data/items.json`
 - `stack_limit`: integer >= 1.
 - `level_requirement`: integer between `1` and the character level cap (`10`).
   The server rejects an equip request below that level.
-- `sell_price`: integer >= 0.
+- Prices are not stored in the item registry: the vendor registry is the only
+  source of prices (see the `Vendors` section below).
 - `stats`: object with optional `attack`, `defense`, `health`, or `resource`
   numeric values >= 0. For equipment these are passive bonuses; for
   consumables they are the use effect (`health` heals, `resource` restores
@@ -143,6 +144,17 @@ File: `resources/data/simulation.json`
   simulation clamps the player to it.
 - `interest_radius`: the radius around a player in which the server sends the
   mobs, the NPCs, and the drops.
+- `zone_ids`: the identifiers of the zones of the world. Every zone has a
+  description in `zones`.
+- `zones`: the content of every zone of the world. A zone describes:
+  - `name_key`: the translation key of the name of the zone.
+  - `mob_types`: the mob types the zone holds.
+  - `npc_ids`: the NPCs the zone holds. A zone with an empty list is a zone
+    without anyone to talk to.
+  - `mob_positions`: optional; the positions of the mobs of the zone, by mob
+    type. A mob type without its own positions keeps the positions of the mob
+    registry, so the hub shares the layout of the registry and another zone
+    lays its own mobs out.
 - `terrain_seed` and `prop_seed`: the seeds of the generated landscape; every
   client shows the same terrain and the same props.
 - `terrain_extent`: the half size of the generated terrain mesh.

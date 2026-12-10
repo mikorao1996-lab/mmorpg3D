@@ -5,10 +5,11 @@
 - Protocol version: `10`
 - Snapshot channel: `0`, unreliable.
 - Event channel: `1`, reliable.
-- Maximum packet size: `4096` bytes.
+- Maximum packet size: `65536` bytes.
 - Default server port: `7788`.
 - Maximum requests: `20` per peer in a one-second rate window.
 - Unauthenticated handshake timeout: `10` seconds.
+- Client keepalive interval: `2` seconds.
 
 The channel IDs above are protocol channel IDs. Godot's `ENetMultiplayerPeer`
 reserves two underlying ENet channels, so direct `ENetPacketPeer.send()` calls
@@ -23,6 +24,10 @@ Envelope fields:
 - `opcode`: integer opcode.
 - `sequence`: integer sequence number.
 - `payload`: dictionary.
+
+The sequence grows by one for every packet a side sends and stays inside the
+positive range of the envelope. The counter is not a replay protection: the
+two sides use it to tell how many packets they have exchanged.
 
 Opcodes:
 
@@ -55,13 +60,21 @@ Opcodes:
 
 Channel `0` is for unreliable snapshots. Channel `1` is reliable events.
 
+The client sends a `KEEPALIVE` on a fixed interval of `2` seconds
+(`KEEPALIVE_INTERVAL_SECONDS` in `shared/protocol/protocol_constants.gd`), as
+long as the connection is up. The server answers every keepalive of an
+authenticated peer with a `KEEPALIVE_ACK` and counts it, so a live connection
+can be told apart from a connection that died. The interval stays inside the
+timeout of the transport and far below the limit of `20` requests per second,
+so a keepalive is never dropped.
+
 `MOVE_INPUT` payloads contain a `direction` Vector2; the server validates its
 magnitude and applies it during the fixed simulation step. `WORLD_SNAPSHOT`
 payloads contain `zone_id`, `server_time_ms` and a `players` array of
 `[peer_id, position, health, max_health, level, experience, resource,
 max_resource, attack_multiplier, defense]` entries. Each snapshot is filtered
 to the configured interest radius around its recipient and always includes
-that recipient. The current default radius is `10` world units in
+that recipient. The current default radius is `16` world units in
 `resources/data/simulation.json`.
 
 Progression is server-authoritative. Killing a mob awards its configured
@@ -77,12 +90,28 @@ peers can request a transfer. The server replies reliably with
 and a `reason` string (`unknown_zone` when the zone is not configured). Player
 snapshots are routed only within the player's current zone.
 
+Every zone has its own content: the mob types it holds, the NPCs it holds, and
+the positions of its mobs are described in `resources/data/simulation.json` and
+built by the server under the identifier of the zone. The client offers the
+zones of the world in the zone panel, which the player opens with the `Z` key;
+the panel asks the server to move the player, and the server decides whether
+the transfer is allowed.
+
 `WORLD_SNAPSHOT` also contains a `mobs` array of
-`[mob_id, position, health, max_health]` entries for the current zone.
+`[mob_id, position, health, max_health]` entries for the current zone. The
+mobs and the NPCs of a zone are filtered to the interest radius of the
+observer as well: a snapshot carries at most the `64` nearest mobs
+(`MAX_MOBS_PER_SNAPSHOT`) and the `16` nearest NPCs (`MAX_NPCS_PER_SNAPSHOT`)
+of `server/systems/zone_snapshot_builder.gd`. The mobs and the NPCs keep the
+order of their identifiers inside the snapshot, so the client always reads
+them in the same order.
 Snapshots also contain `drops` entries in the form
 `[drop_id, item_id, position]` and the observing player's `inventory` as
 `[item_id, quantity]` slots. Drops are filtered to the observer's interest
-radius. Every item in a mob's `loot_item_ids` is a guaranteed drop; every item
+radius, and a snapshot carries at most the `128` nearest drops
+(`MAX_DROPS_PER_SNAPSHOT` in `server/systems/zone_snapshot_builder.gd`), so a
+long session that piles up loot cannot grow the packet without bound.
+Every item in a mob's `loot_item_ids` is a guaranteed drop; every item
 in its `loot_chances` list only drops when the server rolls at or below its
 configured `chance`, so a rare item is a rare drop. A chance of `1.0` always
 drops and a chance of `0.0` never drops. Drops remain in the zone until picked
@@ -137,8 +166,8 @@ space before anything changes. `NPC_INTERACT_RESULT` reliably contains
 `reward_item_ids`, and `vendor_items`. Every quest entry of the list contains
 `quest_id`, `name_key`, `status`, `progress`, `objective_count`, `objective_type`,
 `objective_target`, `min_level`, `reward_experience`, `reward_gold`, and
-`reward_item_ids`. The status is `available`, `active`, `completed`, or
-`turned_in`. Rejection reasons are `invalid_player`, `invalid_action`,
+`reward_item_ids`. The status is `active`, `completed`, or `turned_in`.
+Rejection reasons are `invalid_player`, `invalid_action`,
 `unknown_npc`, `out_of_range`, `unknown_quest`, `not_offered`,
 `level_requirement`, `already_active`, `already_turned_in`, `not_active`,
 `not_complete`, `inventory_full`, and `inventory_error`.

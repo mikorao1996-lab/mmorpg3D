@@ -188,7 +188,6 @@ static func validate_entry(registry_name: String, entry: Dictionary) -> String:
 				or not equipment_stack_limit_valid
 				or not _is_integer_at_least(entry.get("stack_limit"), 1)
 				or not level_requirement_valid
-				or not _is_integer_at_least(entry.get("sell_price"), 0)
 				or not _validate_item_stats(entry.get("stats"))
 				or not _is_valid_consumable_effect(item_type, entry.get("stats"))
 			):

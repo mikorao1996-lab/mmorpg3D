@@ -22,6 +22,10 @@ static func build_character(
 		"body_color",
 		Vector3(body_color.r, body_color.g, body_color.b),
 	)
+	# The damage tween reads the current value of the uniform when it starts, so
+	# the uniform has to exist in the material from the very beginning. Without
+	# it the tween is rejected and the hit flash never plays.
+	material.set_shader_parameter("flash", 0.0)
 
 	var torso: MeshInstance3D = _make_cylinder(
 		body_radius * 0.72,
@@ -152,6 +156,10 @@ static func build_glb_character(
 		"body_color",
 		Vector3(body_color.r, body_color.g, body_color.b),
 	)
+	# The damage tween reads the current value of the uniform when it starts, so
+	# the uniform has to exist in the material from the very beginning. Without
+	# it the tween is rejected and the hit flash never plays.
+	material.set_shader_parameter("flash", 0.0)
 
 	var skeleton: Skeleton3D = null
 	var animation_player: AnimationPlayer = null

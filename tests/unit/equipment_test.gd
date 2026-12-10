@@ -19,7 +19,6 @@ func run() -> bool:
 		"equipment_slot": "weapon",
 		"stack_limit": 1,
 		"level_requirement": 1,
-		"sell_price": 0,
 		"stats": {"attack": 5},
 	}
 	registries["items"]["training_helm"] = {
@@ -29,7 +28,6 @@ func run() -> bool:
 		"equipment_slot": "head",
 		"stack_limit": 1,
 		"level_requirement": 2,
-		"sell_price": 0,
 		"stats": {"defense": 2},
 	}
 	if (
