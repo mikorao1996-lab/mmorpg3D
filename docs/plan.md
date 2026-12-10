@@ -125,8 +125,11 @@ P1 — игровой цикл:
 
 P2 — контент:
 
-- **Ширины контента нет:** один хаб, 10 мобов, 18 предметов, 5 квестов, 3 NPC,
-  1 торговец; `assets/` отсутствует, персонажи строятся процедурно.
+- **Ширина контента:** шире стала (2 зоны, 7 видов мобов, 30 предметов,
+  9 квестов, 4 NPC, 1 торговец с ассортиментом из 24 предметов, модели
+  мобов в `assets/mobs/`), но контента всё ещё мало для вертикального среза
+  на 50 игроков: нужны более глубокие зоны, цепочки заданий и разнообразие
+  экипировки. См. «Актуализация 2026-12-10: ширина контента» ниже.
 - **51 предупреждение о rate limit** в `client_ui_loopback` — проверить, что
   клиент не превышает лимит в норме.
 
@@ -928,3 +931,105 @@ Windows, 28 логических процессоров, 16 ГБ ОЗУ, сер�
 - Потребление памяти самих ботов не измерялось системно; суммарно 50 процессов
   Godot занимали около 5.3 ГБ рабочей памяти во время прогона.
 
+## Актуализация 2026-12-10: ширина контента (P2)
+
+Закрыт первый проход по пункту P2 «ширины контента нет»: контента в игре
+стало больше, и он стал частью игрового цикла, а не просто добычей. Правки
+внесены прямо в рабочее дерево `D:\Dev\mmorpg3d`, коммита не было,
+`schema_version` реестров остался `3`, протокол v11, лимиты сервера и
+нагрузочный прогон не тронуты.
+
+### Что добавлено
+
+- **4 новых вида мобов** (`resources/data/mobs.json`):
+  - `cave_rat` — уровень 2, 26 HP, быстрый (2.4), урон 4, лут `rat_tail`
+    (гарантированный) плюс `minor_potion`, `rusty_dagger`, `worn_boots`;
+  - `bog_lurker` — уровень 4, 105 HP, защита 3, танк с лутом `bog_hide`;
+  - `venom_spider` — уровень 5, 58 HP, дальний бой (`attack_range` 3.0),
+    лут `venom_sac`;
+  - `ruin_sentinel` — уровень 8, 230 HP, защита 6, элита с `sentinel_core`
+    и стальным лутом (`steel_blade`, `steel_helm`, `steel_chestplate`).
+  Каждый вид отличается уровнем, здоровьем, ролью, лутом и размером
+  (`visual_height`/`visual_radius`), и ни один из них не является копией
+  существующего: проверка на совпадение «сигнатур» (уровень, HP, атака,
+  гарантированный лут) живёт в `tests/unit/content_expansion_test.gd`.
+- **12 новых предметов** (`resources/data/items.json`): 3 оружия
+  (`rusty_dagger`, `bone_mace`, `steel_blade`), 3 элемента брони
+  (`tough_leather_vest`, `steel_helm`, `steel_chestplate`), 2 расходника
+  (`antidote`, `greater_tonic`) и 4 квестовых предмета (`rat_tail`,
+  `bog_hide`, `venom_sac`, `sentinel_core`). Всего в каталоге 30 предметов.
+- **4 новых квеста** (`resources/data/quests.json`): `rat_cull` (kill
+  `cave_rat`), `hide_contract` (collect `bog_hide`), `venom_ledger` (collect
+  `venom_sac`), `sentinel_bounty` (kill `ruin_sentinel`). Цели — по типу
+  существующих, награда — предметы и опыт. Всего 9 квестов.
+- **1 новый NPC-квестодатель** (`resources/data/npcs.json`):
+  `quest_giver_varn` выдаёт `venom_ledger` и `sentinel_bounty`;
+  `quest_giver_bron` дополнительно выдаёт `rat_cull` и `hide_contract`.
+  Всего 4 NPC (3 квестодателя и торговец).
+- **Ассортимент торговца** (`resources/data/vendors.json`): +8 позиций
+  (`rusty_dagger` 18/4, `bone_mace` 70/17, `steel_blade` 130/32,
+  `tough_leather_vest` 45/11, `steel_helm` 95/23, `steel_chestplate` 120/30,
+  `antidote` 12/3, `greater_tonic` 28/7) — всего 24 позиции. Цены задаёт
+  только `vendors.json`, единственный источник цен.
+- **Зоны** (`resources/data/simulation.json`): в `starter` добавлены
+  `cave_rat` и `venom_spider` и NPC `quest_giver_varn`; в `dungeon` —
+  `bog_lurker` и `ruin_sentinel` с собственными позициями. Позиции
+  `training_wolf` и `training_guardian` в `dungeon` не тронуты.
+- **Локализация** (`resources/translations/bootstrap.csv`): ключи
+  `mob_cave_rat`, `mob_bog_lurker`, `mob_venom_spider`, `mob_ruin_sentinel`,
+  12 ключей предметов, 4 ключа квестов, `npc_quest_giver_varn` и
+  `npc_dialogue_varn` — по образцу существующих ключей (описание цели и
+  подпись награды берутся из общих шаблонов `quest_objective_*` и
+  `quest_reward_line`).
+- **Модели мобов** (`assets/mobs/*.glb`, 6 файлов): их строит тот же
+  арт-пайплайн (`tools/export_character.ps1` →
+  `tools/character_export/export_mobs.gd`), каждая модель имеет свой план
+  тела (slime, beast, rodent, brute, spider, sentinel) и свой размер из
+  реестра мобов. Клиент грузит модель вида моба вместо процедурной
+  заглушки (`client/scripts/entity_view_manager.gd`), а процедурное тело
+  осталось фолбэком, если файла нет.
+- **Данные:** в записи моба появилось необязательное поле `body_color`
+  (hex-строка) — цвет тела вида; поле опциональное, поэтому `schema_version`
+  не поднимался. Проверка формата — в
+  `shared/data/game_data_registry.gd`.
+
+### Проверки (фактический вывод, Godot 4.7.2)
+
+- Unit-тесты: `UNIT_TESTS_OK`, exit code 0. Ровно 2 предупреждения, и оба
+  намеренные: это проверка процедурного фолбэка на заведомо отсутствующем
+  файле модели (`character_mesh_builder_test.gd` и
+  `character_model_assets_test.gd`). Набор вырос до 38 тестов: добавлены
+  `mob_model_assets_test.gd` (модель каждого вида моба — валидный glTF с
+  клипами `Idle`, `Walk`, `Run`, `Attack`, клиент грузит её своим загрузчиком
+  и своим toon-шейдером) и `content_expansion_test.gd` (роли мобов, цели и
+  награды квестов, ассортимент торговца, ключи переводов, размещение в
+  зонах).
+- Интеграционные сценарии: 11 штук, у всех маркер и exit code 0:
+  `COMBAT_LOOPBACK_OK`, `CLIENT_UI_LOOPBACK_OK`, `QUEST_LOOPBACK_OK`,
+  `TRADE_LOOPBACK_OK`, `CHAT_LOOPBACK_OK`, `LANDSCAPE_LOOPBACK_OK`,
+  `HUB_CONTENT_LOOPBACK_OK`, `PERSISTENCE_LOOPBACK_OK`,
+  `ZONE_CONTENT_LOOPBACK_OK`, `KEEPALIVE_LOOPBACK_OK`, `AUTH_LOOPBACK_OK`.
+- Живая связка: сервер в режиме `memory` на порту 7788
+  (`tools/run_server.ps1 -Port 7788 -DatabaseMode memory`) и клиент с окном
+  (`tools/run_client.ps1 -Address 127.0.0.1 -Port 7788`). Сервер пишет
+  `Peer 1477867190 authenticated as Traveler-487`; в клиенте виден новый
+  квест `Реестр ядов — Соберите: Ядовитая сумка (1/2) в процессе` в панели
+  заданий, новые мобы (`Пещерная крыса [Ур. 2]`, `Ядовитый паук [Ур. 5]`) и
+  новый NPC `Варн` с двумя новыми заданиями; в инвентаре новые предметы
+  (`Крысиный хвост`, `Ядовитая сумка`). Кадры:
+  `docs/images/content-expansion-client.png` (мир, новые мобы, трекер заданий)
+  и `docs/images/content-expansion-quests.png` (диалог нового NPC с обоими
+  новыми заданиями).
+- Связность реестров: `GameDataRegistry.load_all()` проходит, все новые
+  идентификаторы разрешаются (мобы → предметы и лут, квесты → мобы,
+  предметы и NPC, NPC → квесты, торговец → NPC и предметы), у каждого нового
+  вида моба есть своя модель в `assets/mobs/`, у каждой новой сущности есть
+  ключ перевода.
+
+### Что осталось
+
+- Контента всё ещё мало для 50 игроков: нужно больше зон, цепочек заданий
+  и разнообразия экипировки.
+- У моделей мобов нет скелета: клипы крутят пивоты, как и у персонажей.
+- NPC по-прежнему рисуются процедурно: своего файла модели у них нет.
+- Сценарии нагрузки и релизной сборки не трогались.

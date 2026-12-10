@@ -17,6 +17,9 @@ const GraphicsQualityType: GDScript = preload("res://client/scripts/graphics_qua
 
 const CHARACTER_GLB_PATH: String = "res://assets/characters/base_character.glb"
 const BOSS_CHARACTER_GLB_PATH: String = "res://assets/characters/boss_character.glb"
+## The directory of the models of the mobs. Every kind of the mob has its own
+## model, and the exporter of the project writes it into this directory.
+const MOB_MODEL_DIRECTORY: String = "res://assets/mobs/"
 
 const NAMEPLATE_WIDTH: float = 1.1
 const NAMEPLATE_HEIGHT: float = 0.11
@@ -221,6 +224,15 @@ func ensure_player_view(peer_id: int) -> void:
 	set_player_color(peer_id, Color(0.25, 0.7, 0.95))
 
 
+## Returns the path of the model of a kind of the mob.
+##
+## Every kind of the mob has its own model, and the exporter of the project
+## writes it into the directory of the models of the mobs. A kind without a
+## model file keeps the procedural body of the client.
+static func mob_model_path(mob_type_id: String) -> String:
+	return "%s%s.glb" % [MOB_MODEL_DIRECTORY, mob_type_id]
+
+
 ## Builds the view of a mob.
 func ensure_mob_view(mob_id: String) -> void:
 	if mob_views.has(mob_id) or _root == null:
@@ -231,26 +243,28 @@ func ensure_mob_view(mob_id: String) -> void:
 	var is_boss: bool = bool(mob_def.get("is_boss", false))
 	var body_height: float = float(mob_def.get("visual_height", 1.0))
 	var body_radius: float = float(mob_def.get("visual_radius", 0.5))
-	var mob_color: Color = (
-		Color(0.78, 0.24, 0.2)
+	var mob_type_id: String = str(mob_def.get("id", mob_id))
+	var mob_color: Color = _mob_body_color(mob_def, is_boss)
+	# The mini-boss has its own model, and every ordinary kind of the mob has
+	# a model of its own, so the client tells the kinds apart by their shape
+	# and not only by the color of the shader. The procedural body stays the
+	# fallback when the model file is not there.
+	var model_path: String = (
+		BOSS_CHARACTER_GLB_PATH
 		if is_boss
-		else Color(0.22, 0.58, 0.28)
+		else mob_model_path(mob_type_id)
 	)
-	# The mini-boss has its own model, so the client can tell it from the
-	# ordinary mobs by its shape and not only by the color of the shader. The
-	# procedural body stays the fallback when the model file is not there.
-	var use_boss_glb: bool = (
-		is_boss
-		and _quality >= CharacterMeshBuilderType.Quality.MEDIUM
-		and ResourceLoader.exists(BOSS_CHARACTER_GLB_PATH)
+	var use_glb: bool = (
+		_quality >= CharacterMeshBuilderType.Quality.MEDIUM
+		and ResourceLoader.exists(model_path)
 	)
 	var built: Dictionary
-	if use_boss_glb:
+	if use_glb:
 		built = CharacterMeshBuilderType.build_glb_character(
 			mob_view,
-			BOSS_CHARACTER_GLB_PATH,
+			model_path,
 			mob_color,
-			true,
+			is_boss,
 			_quality,
 			body_height,
 			body_radius,
@@ -267,6 +281,17 @@ func ensure_mob_view(mob_id: String) -> void:
 	mob_view.set_meta("character_material", built["material"])
 	_root.add_child(mob_view)
 	mob_views[mob_id] = mob_view
+	var animation_player: AnimationPlayer = built.get("animation_player", null)
+	if use_glb and animation_player != null:
+		# The model of the mob carries the clips of the animation, so the mob
+		# walks and breathes on its own.
+		var animator: RefCounted = CharacterAnimatorType.new()
+		if bool(animator.call("setup", animation_player)):
+			_character_animators["mob_%s" % mob_id] = animator
+		else:
+			push_warning(
+				"Mob model has no recognized animation clips: %s" % model_path
+			)
 	var name_label: Dictionary = _build_nameplate(
 		mob_view,
 		body_height + 0.4,
@@ -350,6 +375,8 @@ func remove_mob_view(mob_id: String) -> void:
 	mob_view.queue_free()
 	mob_views.erase(mob_id)
 	_mob_nameplates.erase(mob_id)
+	_animation_positions.erase("mob_%s" % mob_id)
+	_character_animators.erase("mob_%s" % mob_id)
 	clear_entity_target("mob_%s" % mob_id)
 	_previous_health.erase("mob_%s" % mob_id)
 
@@ -400,6 +427,23 @@ func update_character_animations(delta: float) -> void:
 		var speed: float = previous_position.distance_to(player_view.global_position) / delta
 		animator.call("update_movement", speed)
 		_animation_positions[peer_id] = player_view.global_position
+	# The mobs walk over the ground on their own, so their models play the
+	# clips of the locomotion by the speed of their view.
+	for mob_id: String in mob_views:
+		var mob_view: Node3D = mob_views[mob_id]
+		var mob_key: String = "mob_%s" % mob_id
+		var mob_animator: Variant = _character_animators.get(mob_key)
+		if mob_animator == null:
+			continue
+		var mob_previous: Vector3 = _animation_positions.get(
+			mob_key,
+			mob_view.global_position,
+		)
+		var mob_speed: float = (
+			mob_previous.distance_to(mob_view.global_position) / delta
+		)
+		mob_animator.call("update_movement", mob_speed)
+		_animation_positions[mob_key] = mob_view.global_position
 
 
 func play_player_animation(peer_id: int, state: String) -> void:
@@ -470,6 +514,21 @@ func update_nameplates(player_health_states: Dictionary) -> void:
 				display_name,
 				int(state.get("level", 1)),
 			]
+
+
+## Returns the color of the body of a mob.
+##
+## The registry may carry a color for the kind of the mob, so the player tells
+## the kinds apart by the color as well as by the shape. A kind without a
+## color keeps the default color of the client.
+func _mob_body_color(mob_def: Dictionary, is_boss: bool) -> Color:
+	if is_boss:
+		return Color(0.78, 0.24, 0.2)
+	var default_color: Color = Color(0.22, 0.58, 0.28)
+	var color_text: String = str(mob_def.get("body_color", ""))
+	if color_text.is_empty() or not Color.html_is_valid(color_text):
+		return default_color
+	return Color.html(color_text)
 
 
 ## Updates the nameplates of the mobs and of the NPCs.

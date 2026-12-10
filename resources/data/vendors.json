@@ -84,6 +84,46 @@
           "item_id": "stamina_tonic",
           "buy_price": 15,
           "sell_price": 3
+        },
+        {
+          "item_id": "rusty_dagger",
+          "buy_price": 18,
+          "sell_price": 4
+        },
+        {
+          "item_id": "bone_mace",
+          "buy_price": 70,
+          "sell_price": 17
+        },
+        {
+          "item_id": "steel_blade",
+          "buy_price": 130,
+          "sell_price": 32
+        },
+        {
+          "item_id": "tough_leather_vest",
+          "buy_price": 45,
+          "sell_price": 11
+        },
+        {
+          "item_id": "steel_helm",
+          "buy_price": 95,
+          "sell_price": 23
+        },
+        {
+          "item_id": "steel_chestplate",
+          "buy_price": 120,
+          "sell_price": 30
+        },
+        {
+          "item_id": "antidote",
+          "buy_price": 12,
+          "sell_price": 3
+        },
+        {
+          "item_id": "greater_tonic",
+          "buy_price": 28,
+          "sell_price": 7
         }
       ]
     }

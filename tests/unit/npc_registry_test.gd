@@ -4,8 +4,8 @@ extends RefCounted
 
 const GameDataRegistryType: GDScript = preload("res://shared/data/game_data_registry.gd")
 
-const EXPECTED_QUEST_COUNT: int = 5
-const EXPECTED_NPC_COUNT: int = 3
+const EXPECTED_QUEST_COUNT: int = 9
+const EXPECTED_NPC_COUNT: int = 4
 const EXPECTED_VENDOR_COUNT: int = 1
 
 

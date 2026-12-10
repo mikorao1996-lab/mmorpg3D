@@ -226,6 +226,8 @@ static func validate_entry(registry_name: String, entry: Dictionary) -> String:
 				or not _is_loot_chance_array(entry.get("loot_chances"))
 			):
 				return "invalid mob fields"
+			if not _is_valid_optional_body_color(entry.get("body_color", null)):
+				return "invalid mob body color"
 		"progression":
 			if (
 				not _is_integer_at_least(entry.get("level"), 1)
@@ -463,6 +465,26 @@ static func _is_vendor_item_array(value: Variant) -> bool:
 		):
 			return false
 		seen[item_id] = true
+	return true
+
+
+## The optional body color of a mob.
+##
+## The color is a hex string like "#4b7d3a". It is optional, so a registry
+## without it stays valid, and the client falls back to its default color.
+## The field only changes the look of a mob, so it does not change the schema
+## version of the registries.
+static func _is_valid_optional_body_color(value: Variant) -> bool:
+	if value == null:
+		return true
+	if not value is String:
+		return false
+	var color_text: String = (value as String).strip_edges()
+	if color_text.length() != 7 or not color_text.begins_with("#"):
+		return false
+	for index: int in range(1, color_text.length()):
+		if not (color_text[index] in "0123456789abcdefABCDEF"):
+			return false
 	return true
 
 

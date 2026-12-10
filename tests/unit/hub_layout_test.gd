@@ -16,7 +16,9 @@ const ENTITY_CLEARANCE: float = 2.5
 const SPAWN_CLEARANCE: float = 1.5
 const WALK_LIMIT: float = 18.0
 const MIN_MOB_COUNT: int = 8
-const MAX_MOB_COUNT: int = 12
+## The catalog of the mobs grew: the world holds a kind of the mob for every
+## role of the fight, and every kind stands in the world more than once.
+const MAX_MOB_COUNT: int = 24
 
 
 func run() -> bool:

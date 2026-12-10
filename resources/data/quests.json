@@ -68,6 +68,62 @@
       "reward_item_ids": [
         "minor_potion"
       ]
+    },
+    {
+      "id": "rat_cull",
+      "name_key": "quest_rat_cull",
+      "min_level": 1,
+      "objective_type": "kill",
+      "objective_target": "cave_rat",
+      "objective_count": 4,
+      "reward_experience": 30,
+      "reward_gold": 18,
+      "reward_item_ids": [
+        "rusty_dagger",
+        "minor_potion"
+      ]
+    },
+    {
+      "id": "hide_contract",
+      "name_key": "quest_hide_contract",
+      "min_level": 3,
+      "objective_type": "collect",
+      "objective_target": "bog_hide",
+      "objective_count": 3,
+      "reward_experience": 60,
+      "reward_gold": 40,
+      "reward_item_ids": [
+        "tough_leather_vest",
+        "greater_potion"
+      ]
+    },
+    {
+      "id": "venom_ledger",
+      "name_key": "quest_venom_ledger",
+      "min_level": 4,
+      "objective_type": "collect",
+      "objective_target": "venom_sac",
+      "objective_count": 2,
+      "reward_experience": 80,
+      "reward_gold": 45,
+      "reward_item_ids": [
+        "bone_mace",
+        "antidote"
+      ]
+    },
+    {
+      "id": "sentinel_bounty",
+      "name_key": "quest_sentinel_bounty",
+      "min_level": 7,
+      "objective_type": "kill",
+      "objective_target": "ruin_sentinel",
+      "objective_count": 1,
+      "reward_experience": 200,
+      "reward_gold": 100,
+      "reward_item_ids": [
+        "steel_blade",
+        "steel_chestplate"
+      ]
     }
   ]
 }

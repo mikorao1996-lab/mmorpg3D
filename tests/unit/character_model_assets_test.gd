@@ -207,8 +207,29 @@ func _check_boss_view() -> bool:
 		push_error("The client did not build the view of an ordinary mob")
 		root.free()
 		return false
-	if mob_view.get_node_or_null("CharacterGLB") != null:
-		push_error("An ordinary mob is drawn with the boss model")
+	# An ordinary mob has a model of its own, so it is drawn with that model
+	# and not with the model of the mini-boss. A kind of the mob without a
+	# model file keeps the procedural body.
+	var mob_model_path: String = str(
+		EntityViewManagerType.mob_model_path("training_slime")
+	)
+	if ResourceLoader.exists(mob_model_path):
+		if mob_view.get_node_or_null("CharacterGLB") == null:
+			push_error("An ordinary mob is not drawn with the model of its kind")
+			root.free()
+			return false
+		var mob_material: ShaderMaterial = mob_view.get_meta(
+			"character_material",
+			null,
+		)
+		if mob_material == null or mob_material.shader != load(
+			"res://client/shaders/character_toon.gdshader"
+		):
+			push_error("An ordinary mob does not use the toon shader of the client")
+			root.free()
+			return false
+	elif mob_view.get_node_or_null("CharacterGLB") != null:
+		push_error("An ordinary mob is drawn with a model that is not there")
 		root.free()
 		return false
 	root.free()

@@ -21,7 +21,9 @@
       "spawn_position": [4.0, 0.0, -4.5],
       "interaction_range": 3.0,
       "quest_ids": [
-        "pelt_hunt"
+        "pelt_hunt",
+        "rat_cull",
+        "hide_contract"
       ]
     },
     {
@@ -31,6 +33,17 @@
       "spawn_position": [3.5, 0.0, 2.5],
       "interaction_range": 3.0,
       "quest_ids": []
+    },
+    {
+      "id": "quest_giver_varn",
+      "name_key": "npc_quest_giver_varn",
+      "dialogue_key": "npc_dialogue_varn",
+      "spawn_position": [-5.5, 0.0, 5.5],
+      "interaction_range": 3.0,
+      "quest_ids": [
+        "venom_ledger",
+        "sentinel_bounty"
+      ]
     }
   ]
 }

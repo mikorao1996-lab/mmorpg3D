@@ -131,6 +131,170 @@
           "chance": 0.15
         }
       ]
+    },
+    {
+      "id": "cave_rat",
+      "name_key": "mob_cave_rat",
+      "is_boss": false,
+      "level": 2,
+      "experience_reward": 20,
+      "gold_reward": 6,
+      "health": 26,
+      "attack": 4,
+      "defense": 0,
+      "move_speed": 2.4,
+      "aggro_range": 5,
+      "attack_range": 1.15,
+      "attack_interval_seconds": 0.9,
+      "respawn_seconds": 7,
+      "spawn_positions": [
+        [-3.5, 0.0, -6.5],
+        [5.0, 0.0, 6.5],
+        [-8.5, 0.0, 4.0]
+      ],
+      "visual_radius": 0.35,
+      "visual_height": 0.7,
+      "body_color": "#9a7a52",
+      "loot_item_ids": [
+        "rat_tail"
+      ],
+      "loot_chances": [
+        {
+          "item_id": "minor_potion",
+          "chance": 0.2
+        },
+        {
+          "item_id": "rusty_dagger",
+          "chance": 0.15
+        },
+        {
+          "item_id": "worn_boots",
+          "chance": 0.25
+        }
+      ]
+    },
+    {
+      "id": "bog_lurker",
+      "name_key": "mob_bog_lurker",
+      "is_boss": false,
+      "level": 4,
+      "experience_reward": 55,
+      "gold_reward": 14,
+      "health": 105,
+      "attack": 10,
+      "defense": 3,
+      "move_speed": 1.3,
+      "aggro_range": 6,
+      "attack_range": 1.4,
+      "attack_interval_seconds": 1.6,
+      "respawn_seconds": 14,
+      "spawn_positions": [
+        [-9.0, 0.0, 6.5],
+        [8.0, 0.0, 6.0]
+      ],
+      "visual_radius": 0.65,
+      "visual_height": 1.45,
+      "body_color": "#3f6b52",
+      "loot_item_ids": [
+        "bog_hide"
+      ],
+      "loot_chances": [
+        {
+          "item_id": "tough_leather_vest",
+          "chance": 0.25
+        },
+        {
+          "item_id": "minor_potion",
+          "chance": 0.3
+        },
+        {
+          "item_id": "iron_boots",
+          "chance": 0.15
+        }
+      ]
+    },
+    {
+      "id": "venom_spider",
+      "name_key": "mob_venom_spider",
+      "is_boss": false,
+      "level": 5,
+      "experience_reward": 70,
+      "gold_reward": 18,
+      "health": 58,
+      "attack": 9,
+      "defense": 1,
+      "move_speed": 2.1,
+      "aggro_range": 7,
+      "attack_range": 3.0,
+      "attack_interval_seconds": 1.5,
+      "respawn_seconds": 12,
+      "spawn_positions": [
+        [-12.0, 0.0, 6.0],
+        [-15.0, 0.0, 3.0]
+      ],
+      "visual_radius": 0.5,
+      "visual_height": 0.85,
+      "body_color": "#4b7d3a",
+      "loot_item_ids": [
+        "venom_sac"
+      ],
+      "loot_chances": [
+        {
+          "item_id": "greater_potion",
+          "chance": 0.25
+        },
+        {
+          "item_id": "bone_mace",
+          "chance": 0.2
+        },
+        {
+          "item_id": "antidote",
+          "chance": 0.35
+        }
+      ]
+    },
+    {
+      "id": "ruin_sentinel",
+      "name_key": "mob_ruin_sentinel",
+      "is_boss": false,
+      "level": 8,
+      "experience_reward": 180,
+      "gold_reward": 45,
+      "health": 230,
+      "attack": 15,
+      "defense": 6,
+      "move_speed": 1.1,
+      "aggro_range": 6,
+      "attack_range": 1.6,
+      "attack_interval_seconds": 2.0,
+      "respawn_seconds": 28,
+      "spawn_positions": [
+        [6.5, 0.0, 9.0]
+      ],
+      "visual_radius": 0.85,
+      "visual_height": 2.1,
+      "body_color": "#6b6f7a",
+      "loot_item_ids": [
+        "sentinel_core"
+      ],
+      "loot_chances": [
+        {
+          "item_id": "steel_blade",
+          "chance": 0.3
+        },
+        {
+          "item_id": "steel_helm",
+          "chance": 0.3
+        },
+        {
+          "item_id": "steel_chestplate",
+          "chance": 0.18
+        },
+        {
+          "item_id": "greater_potion",
+          "chance": 0.4
+        }
+      ]
     }
   ]
 }

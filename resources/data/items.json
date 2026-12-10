@@ -197,6 +197,127 @@
       "stack_limit": 20,
       "level_requirement": 2,
       "stats": {}
+    },
+    {
+      "id": "rusty_dagger",
+      "name_key": "item_rusty_dagger",
+      "item_type": "weapon",
+      "equipment_slot": "weapon",
+      "stack_limit": 1,
+      "level_requirement": 2,
+      "stats": {
+        "attack": 3
+      }
+    },
+    {
+      "id": "bone_mace",
+      "name_key": "item_bone_mace",
+      "item_type": "weapon",
+      "equipment_slot": "weapon",
+      "stack_limit": 1,
+      "level_requirement": 5,
+      "stats": {
+        "attack": 7
+      }
+    },
+    {
+      "id": "steel_blade",
+      "name_key": "item_steel_blade",
+      "item_type": "weapon",
+      "equipment_slot": "weapon",
+      "stack_limit": 1,
+      "level_requirement": 8,
+      "stats": {
+        "attack": 12
+      }
+    },
+    {
+      "id": "tough_leather_vest",
+      "name_key": "item_tough_leather_vest",
+      "item_type": "armor",
+      "equipment_slot": "chest",
+      "stack_limit": 1,
+      "level_requirement": 4,
+      "stats": {
+        "defense": 3,
+        "health": 18
+      }
+    },
+    {
+      "id": "steel_helm",
+      "name_key": "item_steel_helm",
+      "item_type": "armor",
+      "equipment_slot": "head",
+      "stack_limit": 1,
+      "level_requirement": 8,
+      "stats": {
+        "defense": 4,
+        "health": 14
+      }
+    },
+    {
+      "id": "steel_chestplate",
+      "name_key": "item_steel_chestplate",
+      "item_type": "armor",
+      "equipment_slot": "chest",
+      "stack_limit": 1,
+      "level_requirement": 8,
+      "stats": {
+        "defense": 6,
+        "health": 35
+      }
+    },
+    {
+      "id": "antidote",
+      "name_key": "item_antidote",
+      "item_type": "consumable",
+      "stack_limit": 20,
+      "level_requirement": 3,
+      "stats": {
+        "health": 35
+      }
+    },
+    {
+      "id": "greater_tonic",
+      "name_key": "item_greater_tonic",
+      "item_type": "consumable",
+      "stack_limit": 10,
+      "level_requirement": 5,
+      "stats": {
+        "resource": 60
+      }
+    },
+    {
+      "id": "rat_tail",
+      "name_key": "item_rat_tail",
+      "item_type": "quest",
+      "stack_limit": 20,
+      "level_requirement": 1,
+      "stats": {}
+    },
+    {
+      "id": "bog_hide",
+      "name_key": "item_bog_hide",
+      "item_type": "quest",
+      "stack_limit": 20,
+      "level_requirement": 3,
+      "stats": {}
+    },
+    {
+      "id": "venom_sac",
+      "name_key": "item_venom_sac",
+      "item_type": "quest",
+      "stack_limit": 20,
+      "level_requirement": 4,
+      "stats": {}
+    },
+    {
+      "id": "sentinel_core",
+      "name_key": "item_sentinel_core",
+      "item_type": "quest",
+      "stack_limit": 20,
+      "level_requirement": 7,
+      "stats": {}
     }
   ]
 }

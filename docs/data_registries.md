@@ -101,6 +101,21 @@ File: `resources/data/mobs.json`
   combat and loot rules with their own data-defined stats. The current catalog
   spreads the six equipment slots over the mob loot tables and the quest
   rewards so every slot has an obtainable item.
+- `body_color` (optional): the color of the body of the kind of the mob as a
+  hex string like `"#4b7d3a"`. The client uses it to tell the kinds apart by
+  the color as well as by the shape of the model. The field is optional, so a
+  registry without it stays valid, and the client falls back to its default
+  color. The field only changes the look of a mob, so the schema version of the
+  registries stays `3`.
+
+The client draws a mob with the model of its kind, and the path of the model
+follows the identifier of the kind: `res://assets/mobs/<mob_id>.glb`. The
+models are built by the project itself with the art pipeline
+(`tools/export_character.ps1` and `tools/character_export/export_mobs.gd`),
+and the size of every model comes from the `visual_height` and the
+`visual_radius` of the kind. The mini-boss is the exception: it keeps the
+model of the character pipeline (`assets/characters/boss_character.glb`) and
+the boss shader of the client.
 
 A mob type is a definition, and every spawn point of it is an instance. The
 instances are numbered in the order of their spawn points: the first instance
@@ -184,6 +199,10 @@ File: `resources/data/simulation.json`
   mobs, the NPCs, and the drops.
 - `zone_ids`: the identifiers of the zones of the world. Every zone has a
   description in `zones`.
+- The number of the spawn points of a kind of the mob in a zone may not be
+  bigger than the number of its spawn points in the registry of the mobs: the
+  client resolves the kind of an instance from the registry alone, so an
+  instance without a place in the registry would have no model and no name.
 - `zones`: the content of every zone of the world. The key belongs to the
   configuration of the world rather than to a registry, and the zone content
   is shared: the server builds a zone from its own description

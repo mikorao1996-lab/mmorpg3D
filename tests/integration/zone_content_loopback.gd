@@ -98,8 +98,8 @@ func _check_starter_content() -> bool:
 	if not _holds_mob(starter_snapshot, SLIME_TYPE_ID):
 		push_error("The hub holds no slime")
 		return false
-	if (starter_snapshot.get("npcs", []) as Array).size() != 3:
-		push_error("The hub does not hold its three NPCs")
+	if (starter_snapshot.get("npcs", []) as Array).size() != 4:
+		push_error("The hub does not hold its four NPCs")
 		return false
 	return true
 

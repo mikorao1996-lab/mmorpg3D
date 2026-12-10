@@ -3,7 +3,8 @@ extends RefCounted
 const GameDataRegistryType: GDScript = preload("res://shared/data/game_data_registry.gd")
 
 const MINIMUM_ITEM_COUNT: int = 15
-const MAXIMUM_ITEM_COUNT: int = 20
+## The catalog of the items grew with the new mobs and the new quests.
+const MAXIMUM_ITEM_COUNT: int = 32
 const EQUIPMENT_SLOTS: PackedStringArray = [
 	"weapon",
 	"head",

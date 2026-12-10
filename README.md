@@ -38,6 +38,13 @@ one run with the argument `--graphics-quality=` or the environment variable
 
 ![The client of the project with the character model](./docs/images/character-model-client.png)
 
+![The client with the new mobs and the new quest](./docs/images/content-expansion-client.png)
+
+The second picture is a live client against a live server: the new kinds of
+the mobs stand in the world (`Cave Rat`, `Venom Spider`), the new quest
+giver `Varn` offers the new quests, and the tracker of the quests shows the
+new quest `Venom Ledger` with its progress.
+
 ### The art pipeline
 
 The models of the characters are the work of the project itself: nothing is
@@ -46,7 +53,11 @@ questions.
 
 - `assets/characters/base_character.glb` — the model of the players;
 - `assets/characters/boss_character.glb` — the model of the mini-boss, which
-  the client draws with the boss shader.
+  the client draws with the boss shader;
+- `assets/mobs/<mob_id>.glb` — the model of every kind of the mob: the slime,
+  the wolf, the rat, the lurker, the spider, and the sentinel. The client
+  draws a mob with the model of its kind and falls back to the procedural body
+  when the file is not there.
 
 The models are built by a tool, so they can be rebuilt at any time:
 
@@ -62,6 +73,14 @@ from the same builder that draws the procedural character
 (`client/scripts/character_mesh_builder.gd`), and the exporter adds the
 details and the animation clips `Idle`, `Walk`, `Run`, and `Attack`,
 which the client plays through `client/scripts/character_animator.gd`.
+
+The models of the mobs come from the same pipeline: the exporter
+(`tools/character_export/export_mobs.gd`) builds one model per kind of the
+mob, with the height and the radius of the kind taken from the registry of
+the mobs (`resources/data/mobs.json`), so the model matches the nameplate and
+the collision shape of the client. The mini-boss is not built there: its model
+belongs to the pipeline of the character models, and that pipeline stays as it
+is.
 
 The client uses the models from the quality `MEDIUM` up: on `LOW` it draws
 the procedural body, because the model is heavier than the plain cylinders.
@@ -249,10 +268,12 @@ along the line of the shore.
 
 The hub itself is laid out by hand in the registries. The quest givers and the
 vendor stand next to the spawn point, the training slimes hold the glade to
-the west, the wolves patrol the woods to the east, and the mini-boss waits on
+the west, the wolves patrol the woods to the east, the rats run around the
+plaza, the venom spiders crawl at its edge, and the mini-boss waits on
 its own spot to the north. A mob type owns a list of spawn points, and the
-server creates one instance per point, so the hub holds ten mobs of three
-types. The instances of a type share its statistics, and a quest counts the
+server creates one instance per point, so the hub holds fifteen mobs of five
+kinds. The dungeon holds seven mobs of four kinds: the wolves, the mini-boss,
+the bog lurker, and the ruin sentinel, and it lays them out on its own. The instances of a type share its statistics, and a quest counts the
 defeats of the type, not of a single instance. The layout is checked
 automatically: no two entities of the hub stand too close, everything stays
 inside the world and within a walk of the spawn point, and every equipment
@@ -375,12 +396,16 @@ The server loads the versioned item, ability, mob, quest, NPC, vendor, and
 progression JSON registries before listening. Their initial schema and
 cross-reference rules are described in
 [docs/data_registries.md](./docs/data_registries.md). The item
-catalog holds 18 items: three weapons, armor for all six slots, three
-consumables, and two quest items. Every equipment slot has at least one item
-that can be obtained from mob loot or a quest reward. The quest catalog holds
-five quests with kill, collect, and talk objectives, and two quest givers hand
-them out. The vendor catalog holds one trader with an explicit assortment and
-explicit prices, which is the only place a trade price comes from.
+catalog holds 30 items: six weapons, armor for all six slots, five
+consumables, and six quest items. Every equipment slot has at least one item
+that can be obtained from mob loot or a quest reward. The mob catalog holds
+seven kinds of the mob with seven different roles: the training slime, the
+training wolf, the training guardian, the cave rat, the bog lurker, the venom
+spider, and the ruin sentinel. The quest catalog holds nine quests with kill,
+collect, and talk objectives, and three quest givers hand them out. The NPC
+catalog holds four NPCs, and the vendor catalog holds one trader with an
+explicit assortment of 24 items and explicit prices, which is the only place a
+trade price comes from.
 
 ## Unit checks
 

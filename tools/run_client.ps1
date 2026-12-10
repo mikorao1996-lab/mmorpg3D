@@ -73,9 +73,9 @@ function Resolve-GodotPath {
         return $command.Source
     }
 
-    $candidates = Get-ChildItem -Path "D:Dev" -Filter "Godot_v4.7*_console.exe" -ErrorAction SilentlyContinue
+    $candidates = Get-ChildItem -Path "D:\Dev" -Filter "Godot_v4.7*_console.exe" -ErrorAction SilentlyContinue
     if ($null -eq $candidates) {
-        $candidates = Get-ChildItem -Path "D:Dev" -Filter "Godot_v4.7*.exe" -ErrorAction SilentlyContinue
+        $candidates = Get-ChildItem -Path "D:\Dev" -Filter "Godot_v4.7*.exe" -ErrorAction SilentlyContinue
     }
     if ($null -ne $candidates) {
         return $candidates[0].FullName
@@ -103,5 +103,10 @@ if ($Headless) {
     $godotArguments = @("--headless", "--path", $projectPath)
 }
 
+# Godot writes its warnings to the standard error, and PowerShell turns the
+# output of a native command into an error record. The warnings of the game
+# are not a failure of the script, so the strict mode is switched off for the
+# call. The exit code of the client is still passed through.
+$ErrorActionPreference = "Continue"
 & $godotExecutable @godotArguments 2>&1 | Tee-Object -FilePath $LogPath
 exit $LASTEXITCODE

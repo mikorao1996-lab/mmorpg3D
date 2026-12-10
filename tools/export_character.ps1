@@ -10,6 +10,11 @@ client) and writes them into assets/characters:
 - assets/characters/base_character.glb for the players;
 - assets/characters/boss_character.glb for the mini-boss.
 
+The same pipeline builds the models of the mobs: the exporter
+(tools/character_export/export_mobs.gd) writes one model per kind of the mob
+into assets/mobs, with the size of the kind taken from the registry of the
+mobs. The models of the player and of the mini-boss stay as they are.
+
 Nothing is downloaded and no external model is used, so the models carry no
 license questions. After the export the script refreshes the import cache of
 Godot, because the client loads the models as imported resources.
@@ -53,9 +58,9 @@ function Resolve-GodotPath {
         return $command.Source
     }
 
-    $candidates = Get-ChildItem -Path "D:Dev" -Filter "Godot_v4.7*_console.exe" -ErrorAction SilentlyContinue
+    $candidates = Get-ChildItem -Path "D:\Dev" -Filter "Godot_v4.7*_console.exe" -ErrorAction SilentlyContinue
     if ($null -eq $candidates) {
-        $candidates = Get-ChildItem -Path "D:Dev" -Filter "Godot_v4.7*.exe" -ErrorAction SilentlyContinue
+        $candidates = Get-ChildItem -Path "D:\Dev" -Filter "Godot_v4.7*.exe" -ErrorAction SilentlyContinue
     }
     if ($null -ne $candidates) {
         return $candidates[0].FullName
@@ -76,6 +81,13 @@ if ($LASTEXITCODE -ne 0) {
     throw "The export of the character models failed with the code $LASTEXITCODE."
 }
 
+# The models of the mobs come from the same pipeline. The script prints
+# MOB_EXPORT_OK when every model of a kind of the mob is written.
+& $godotExecutable --headless --path $projectPath --script "res://tools/character_export/export_mobs.gd"
+if ($LASTEXITCODE -ne 0) {
+    throw "The export of the mob models failed with the code $LASTEXITCODE."
+}
+
 # The client loads the models as imported resources, so the import cache of
 # Godot has to know the new files.
 & $godotExecutable --headless --path $projectPath --import | Out-Null
@@ -85,7 +97,13 @@ if ($LASTEXITCODE -ne 0) {
 
 $modelFiles = @(
     "assets/characters/base_character.glb",
-    "assets/characters/boss_character.glb"
+    "assets/characters/boss_character.glb",
+    "assets/mobs/training_slime.glb",
+    "assets/mobs/training_wolf.glb",
+    "assets/mobs/cave_rat.glb",
+    "assets/mobs/bog_lurker.glb",
+    "assets/mobs/venom_spider.glb",
+    "assets/mobs/ruin_sentinel.glb"
 )
 foreach ($modelFile in $modelFiles) {
     $modelPath = Join-Path $projectPath $modelFile

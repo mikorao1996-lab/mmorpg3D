@@ -3,16 +3,34 @@
   "zones": {
     "starter": {
       "name_key": "zone_starter",
-      "mob_types": ["training_slime", "training_wolf", "training_guardian"],
-      "npc_ids": ["quest_giver_mira", "quest_giver_bron", "vendor_grom"]
+      "mob_types": [
+        "training_slime",
+        "training_wolf",
+        "training_guardian",
+        "cave_rat",
+        "venom_spider"
+      ],
+      "npc_ids": [
+        "quest_giver_mira",
+        "quest_giver_bron",
+        "vendor_grom",
+        "quest_giver_varn"
+      ]
     },
     "dungeon": {
       "name_key": "zone_dungeon",
-      "mob_types": ["training_wolf", "training_guardian"],
+      "mob_types": [
+        "training_wolf",
+        "training_guardian",
+        "bog_lurker",
+        "ruin_sentinel"
+      ],
       "npc_ids": [],
       "mob_positions": {
         "training_wolf": [[-8.0, 0.0, -6.0], [-4.0, 0.0, -9.0], [2.0, 0.0, -8.0]],
-        "training_guardian": [[0.0, 0.0, -12.0]]
+        "training_guardian": [[0.0, 0.0, -12.0]],
+        "bog_lurker": [[-6.0, 0.0, -14.0], [5.0, 0.0, -15.0]],
+        "ruin_sentinel": [[3.0, 0.0, -17.0]]
       }
     }
   },
