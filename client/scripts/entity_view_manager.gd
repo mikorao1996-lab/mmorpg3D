@@ -34,6 +34,12 @@ const NAMEPLATE_LABEL_OFFSET: float = 0.14
 const INTERPOLATION_SMOOTHNESS: float = 14.0
 const TELEPORT_DISTANCE_SQUARED: float = 64.0
 const FACING_MOVE_EPSILON_SQUARED: float = 0.0004
+## The extra distance that the reaction to an attack may have.
+##
+## The view of a mob walks towards the place of the last snapshot, so the
+## distance between the view and the place of the server is a little larger
+## than the distance of the server.
+const ATTACK_REACTION_TOLERANCE: float = 0.9
 
 const NAME_COLOR_PLAYER: Color = Color(0.55, 0.85, 1.0)
 const NAME_COLOR_PARTY: Color = Color(0.35, 0.95, 0.45)
@@ -305,6 +311,9 @@ func ensure_mob_view(mob_id: String) -> void:
 
 
 ## Builds the view of an NPC.
+##
+## An NPC uses the model of the character of the project, so it carries a
+## skeleton and stands in the world as a living body instead of a shape.
 func ensure_npc_view(npc_id: String) -> void:
 	if npc_views.has(npc_id) or _root == null:
 		return
@@ -313,17 +322,41 @@ func ensure_npc_view(npc_id: String) -> void:
 	npc_view.name = "Npc_%s" % npc_id
 	var body_height: float = float(_config["player_visual_height"])
 	var body_radius: float = float(_config["player_visual_radius"])
-	var built: Dictionary = CharacterMeshBuilderType.build_character(
-		npc_view,
-		Color(0.85, 0.72, 0.3),
-		false,
-		_quality,
-		body_height,
-		body_radius,
+	var npc_color: Color = Color(0.85, 0.72, 0.3)
+	var use_glb: bool = (
+		_quality >= CharacterMeshBuilderType.Quality.MEDIUM
+		and ResourceLoader.exists(CHARACTER_GLB_PATH)
 	)
+	var built: Dictionary
+	if use_glb:
+		built = CharacterMeshBuilderType.build_glb_character(
+			npc_view,
+			CHARACTER_GLB_PATH,
+			npc_color,
+			false,
+			_quality,
+			body_height,
+			body_radius,
+		)
+	else:
+		built = CharacterMeshBuilderType.build_character(
+			npc_view,
+			npc_color,
+			false,
+			_quality,
+			body_height,
+			body_radius,
+		)
 	npc_view.set_meta("character_material", built["material"])
 	_root.add_child(npc_view)
 	npc_views[npc_id] = npc_view
+	var animation_player: AnimationPlayer = built.get("animation_player", null)
+	if use_glb and animation_player != null:
+		# The NPC breathes and moves on its own, so it waits for the player
+		# like a living character.
+		var animator: RefCounted = CharacterAnimatorType.new()
+		if bool(animator.call("setup", animation_player)):
+			_character_animators["npc_%s" % npc_id] = animator
 	var nameplate: Dictionary = _build_nameplate(
 		npc_view,
 		body_height + 0.4,
@@ -389,6 +422,7 @@ func remove_npc_view(npc_id: String) -> void:
 	npc_view.queue_free()
 	npc_views.erase(npc_id)
 	_npc_nameplates.erase(npc_id)
+	_character_animators.erase("npc_%s" % npc_id)
 	clear_entity_target("npc_%s" % npc_id)
 
 
@@ -689,9 +723,14 @@ func _update_nameplate_bar(
 ## The server reports the health of the mobs and of the players, so a drop of
 ## the value means that the entity was hit. The number of the damage floats up
 ## over the entity.
+##
+## A mob that hit the player is shown as well: the mob turns towards the
+## player and plays the clip of the attack.
 func flash_damaged_entities(
 	mob_states: Dictionary,
 	player_health_states: Dictionary,
+	local_player_id: int = 0,
+	local_position: Vector3 = Vector3.ZERO,
 ) -> void:
 	for mob_id: String in mob_states:
 		_show_change(
@@ -699,12 +738,84 @@ func flash_damaged_entities(
 			float(mob_states[mob_id].get("health", 0.0)),
 			mob_views.get(mob_id),
 		)
+	# The health of the local player is read before the change is written,
+	# because the drop of the health is the sign that a mob hit the player.
+	var local_key: String = "player_%d" % local_player_id
+	var local_state: Dictionary = player_health_states.get(local_player_id, {})
+	var local_health_before: float = float(local_state.get("health", 0.0))
+	if _previous_health.has(local_key):
+		local_health_before = float(_previous_health[local_key])
 	for player_id: Variant in player_health_states:
 		_show_change(
 			"player_%d" % int(player_id),
 			float(player_health_states[player_id].get("health", 0.0)),
 			player_views.get(player_id),
 		)
+	if local_player_id == 0 or local_state.is_empty():
+		return
+	if float(local_state.get("health", 0.0)) >= local_health_before:
+		return
+	react_to_player_damage(mob_states, local_player_id, local_position)
+
+
+## Shows the attack of the mob that hit the player.
+##
+## The server reports the health of the player and not the behavior of the
+## mobs, so the mob that hit the player is the one that stands inside of its
+## own reach of the player. The mob turns towards the player and plays the
+## clip of the attack, so the player sees who hit it.
+func react_to_player_damage(
+	mob_states: Dictionary,
+	local_player_id: int,
+	local_position: Vector3,
+) -> void:
+	var attacker_id: String = ""
+	var attacker_distance: float = INF
+	for mob_id: String in mob_states:
+		var state: Dictionary = mob_states[mob_id]
+		if float(state.get("health", 0.0)) <= 0.0:
+			continue
+		var definition: Dictionary = mob_definition(mob_id)
+		var attack_range: float = float(definition.get("attack_range", 1.5))
+		var distance: float = _horizontal_distance(
+			local_position,
+			state.get("position", Vector3.ZERO),
+		)
+		if distance > attack_range + ATTACK_REACTION_TOLERANCE:
+			continue
+		if distance < attacker_distance:
+			attacker_distance = distance
+			attacker_id = mob_id
+	if attacker_id.is_empty():
+		return
+	var animator: Variant = _character_animators.get("mob_%s" % attacker_id)
+	if animator != null:
+		animator.call("play_attack")
+	face_entity_towards("mob_%s" % attacker_id, local_position)
+
+
+## Turns a view towards a place and keeps it turned there.
+##
+## The view walks towards the pose of the last snapshot, so the facing of a
+## body that stands still is kept between two snapshots.
+func face_entity_towards(entity_key: String, point: Vector3) -> void:
+	var target: Dictionary = _target_poses.get(entity_key, {})
+	if target.is_empty():
+		return
+	var view: Node3D = target["view"]
+	if view == null or not is_instance_valid(view):
+		return
+	var offset: Vector3 = point - view.global_position
+	offset.y = 0.0
+	if offset.length_squared() <= FACING_MOVE_EPSILON_SQUARED:
+		return
+	target["yaw"] = atan2(offset.x, offset.z)
+	_target_poses[entity_key] = target
+
+
+## Returns the distance between two places along the ground.
+func _horizontal_distance(from: Vector3, to: Vector3) -> float:
+	return Vector2(from.x - to.x, from.z - to.z).length()
 
 
 ## Shows the change of the health of an entity.

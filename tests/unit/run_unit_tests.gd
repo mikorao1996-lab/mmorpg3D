@@ -61,6 +61,15 @@ const PasswordHashTest: GDScript = preload(
 const CryptoWorkerPoolTest: GDScript = preload(
 	"res://tests/unit/crypto_worker_pool_test.gd"
 )
+const MobBehaviorTest: GDScript = preload(
+	"res://tests/unit/mob_behavior_test.gd"
+)
+const QuestProgressReporterTest: GDScript = preload(
+	"res://tests/unit/quest_progress_reporter_test.gd"
+)
+const NpcGreetingTrackerTest: GDScript = preload(
+	"res://tests/unit/npc_greeting_tracker_test.gd"
+)
 
 
 func _initialize() -> void:
@@ -185,6 +194,15 @@ func _initialize() -> void:
 		quit(1)
 		return
 	if not CryptoWorkerPoolTest.new().run():
+		quit(1)
+		return
+	if not MobBehaviorTest.new().run():
+		quit(1)
+		return
+	if not QuestProgressReporterTest.new().run():
+		quit(1)
+		return
+	if not NpcGreetingTrackerTest.new().run():
 		quit(1)
 		return
 	print("UNIT_TESTS_OK")

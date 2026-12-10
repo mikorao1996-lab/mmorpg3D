@@ -10,6 +10,7 @@ var _title_label: Label = null
 var _quest_rows: VBoxContainer = null
 var _item_definitions: Dictionary = {}
 var _mob_definitions: Dictionary = {}
+var _quest_definitions: Dictionary = {}
 var _render_signature: String = ""
 
 
@@ -21,9 +22,11 @@ func _ready() -> void:
 func setup(
 	item_definitions: Dictionary,
 	mob_definitions: Dictionary,
+	quest_definitions: Dictionary = {},
 ) -> void:
 	_item_definitions = item_definitions
 	_mob_definitions = mob_definitions
+	_quest_definitions = quest_definitions
 	_render_signature = ""
 
 
@@ -88,10 +91,48 @@ func _render_quests(quests: Array) -> void:
 			int(entry[3]),
 			tr("quest_status_" + status),
 		]
+		var reward_text: String = _build_reward_text(str(entry[0]))
+		if not reward_text.is_empty():
+			row.text += "\n%s" % reward_text
+		row.add_theme_color_override("font_color", _status_color(status))
 		row.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.85))
 		row.add_theme_constant_override("shadow_offset_x", 1)
 		row.add_theme_constant_override("shadow_offset_y", 1)
 		_quest_rows.add_child(row)
+
+
+## Builds the line of the reward of a quest.
+##
+## The reward comes from the registry of the quests, so the tracker shows what
+## the player gets without asking the server for it.
+func _build_reward_text(quest_id: String) -> String:
+	var definition: Dictionary = _quest_definitions.get(quest_id, {})
+	if definition.is_empty():
+		return ""
+	var reward_names: PackedStringArray = []
+	for item_id: String in definition.get("reward_item_ids", []):
+		var item_definition: Dictionary = _item_definitions.get(item_id, {})
+		reward_names.append(tr(str(item_definition.get("name_key", item_id))))
+	return tr("quest_reward_line") % [
+		int(definition.get("reward_experience", 0)),
+		int(definition.get("reward_gold", 0)),
+		", ".join(reward_names),
+	]
+
+
+## Returns the color of a quest in the tracker.
+##
+## A quest that is ready to be handed in stands out, so the player sees it
+## without reading the whole list.
+func _status_color(status: String) -> Color:
+	match status:
+		"completed":
+			return Color(1.0, 0.82, 0.35)
+		"turned_in":
+			return Color(0.55, 0.85, 0.5)
+		"active":
+			return Color(0.92, 0.94, 1.0)
+	return Color(0.8, 0.84, 0.9)
 
 
 func _build_objective_text(objective_type: String, objective_target: String) -> String:

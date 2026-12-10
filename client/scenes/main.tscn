@@ -8,6 +8,7 @@
 [ext_resource type="Script" path="res://client/scripts/chat_panel.gd" id="5"]
 [ext_resource type="Script" path="res://client/scripts/hud_controller.gd" id="6"]
 [ext_resource type="Script" path="res://client/scripts/zone_panel.gd" id="8"]
+[ext_resource type="Script" path="res://client/scripts/quest_log_panel.gd" id="9"]
 
 [node name="ClientMain" type="Node3D"]
 script = ExtResource("1")
@@ -97,6 +98,14 @@ offset_bottom = 256.0
 grow_horizontal = 0
 mouse_filter = 2
 script = ExtResource("3")
+
+[node name="QuestLogPanel" type="PanelContainer" parent="QuestCanvas"]
+offset_left = 24.0
+offset_top = 76.0
+offset_right = 460.0
+offset_bottom = 240.0
+mouse_filter = 2
+script = ExtResource("9")
 
 [node name="NpcDialogPanel" type="PanelContainer" parent="QuestCanvas"]
 anchors_preset = 7
