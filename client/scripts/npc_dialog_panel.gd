@@ -27,6 +27,8 @@ var _vendor_items: Array = []
 var _inventory: Array = []
 var _gold: int = 0
 var _level: int = 1
+## The quests of the NPC as the server reported them.
+var _quest_entries: Array = []
 
 
 func _ready() -> void:
@@ -122,6 +124,7 @@ func _ensure_layout() -> void:
 
 
 func _render_quests(quests: Array) -> void:
+	_quest_entries = quests.duplicate(true)
 	for child: Node in _quest_rows.get_children():
 		_quest_rows.remove_child(child)
 		child.queue_free()
@@ -155,6 +158,14 @@ func _render_quests(quests: Array) -> void:
 				action_button.disabled = true
 		row.add_child(action_button)
 		_quest_rows.add_child(row)
+
+
+## Returns the quests of the NPC as the server reported them.
+##
+## Every entry carries the quest, its status, its progress, and its reward,
+## so the client can show the quests without asking the server again.
+func quest_entries() -> Array:
+	return _quest_entries.duplicate(true)
 
 
 ## Renders the trade section of a vendor.

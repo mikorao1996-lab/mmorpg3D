@@ -13,14 +13,36 @@ const HudControllerType: GDScript = preload("res://client/scripts/hud_controller
 const EntityVisualEffectsType: GDScript = preload("res://client/scripts/entity_visual_effects.gd")
 const MouseNavigationType: GDScript = preload("res://client/scripts/mouse_navigation.gd")
 const ConnectionOptionsType: GDScript = preload("res://shared/net/connection_options.gd")
+const QuestProgressReporterType: GDScript = preload("res://client/scripts/quest_progress_reporter.gd")
+const NpcGreetingTrackerType: GDScript = preload("res://client/scripts/npc_greeting_tracker.gd")
+
+## The distance of the panels of the interface from the edge of the screen.
+const PANEL_MARGIN: float = 24.0
+## The width of the column of the panels on the right of the screen.
+const RIGHT_COLUMN_WIDTH: float = 300.0
+## The place of the topmost panel of the column on the right.
+const RIGHT_COLUMN_TOP: float = 76.0
+## The height of the tracker of the quests.
+const TRACKER_HEIGHT: float = 224.0
+## The width of the column of the panels on the left of the screen.
+const LEFT_COLUMN_WIDTH: float = 436.0
+## The place of the journal of the quests under the frame of the character.
+const LEFT_COLUMN_TOP: float = 140.0
+## The height of the journal of the quests.
+const LOG_HEIGHT: float = 156.0
+## The width and the height of the list of the zones.
+const ZONE_PANEL_WIDTH: float = 276.0
+const ZONE_PANEL_HEIGHT: float = 148.0
 
 @onready var status_label: Label = $StatusCanvas/StatusPanel/StatusLabel
+@onready var status_panel: PanelContainer = $StatusCanvas/StatusPanel
 @onready var hint_label: Label = $StatusCanvas/HintLabel
 @onready var hint_panels_label: Label = $StatusCanvas/HintPanelsLabel
 @onready var camera_rig: CameraRig = $CameraRig
 @onready var inventory_panel: PanelContainer = $InventoryCanvas/InventoryPanel
 @onready var npc_dialog_panel: PanelContainer = $QuestCanvas/NpcDialogPanel
 @onready var quest_tracker_panel: PanelContainer = $QuestCanvas/QuestTrackerPanel
+@onready var quest_log_panel: PanelContainer = $QuestCanvas/QuestLogPanel
 @onready var chat_panel: PanelContainer = $ChatCanvas/ChatPanel
 @onready var zone_panel: PanelContainer = $ZoneCanvas/ZonePanel
 @onready var hud: HudController = $HudCanvas/Hud
@@ -46,6 +68,9 @@ var _mob_states: Dictionary = {}
 var _drop_states: Dictionary = {}
 var _npc_states: Dictionary = {}
 var _quest_states: Array = []
+var _quest_reporter: RefCounted = null
+var _greeting_tracker: RefCounted = null
+var _local_position: Vector3 = Vector3.ZERO
 var _inventory_state: Array[Dictionary] = []
 var _equipment_state: Dictionary = {}
 var _gold: int = 0
@@ -82,6 +107,20 @@ var _pointer_dragged: bool = false
 var _last_click_kind: String = ""
 var _last_click_id: String = ""
 var _last_click_msec: int = 0
+var _scripted_demo: bool = false
+var _demo_step: String = ""
+var _demo_elapsed: float = 0.0
+var _demo_next_request_at: float = 0.0
+var _demo_quest_id: String = ""
+var _demo_kills: int = 0
+var _demo_mob_id: String = ""
+var _demo_killed_mob_ids: Array[String] = []
+var _demo_next_heal_at: float = 0.0
+var _demo_next_potion_at: float = 0.0
+var _demo_player_was_dead: bool = false
+var _demo_phase_started_at: float = 0.0
+## The state of the quest of the demo that the last snapshot carried.
+var _demo_quest_cache: Dictionary = {}
 
 const ORBIT_DRAG_THRESHOLD_PIXELS: float = 6.0
 const CLICK_MAX_PRESS_MSEC: int = 350
@@ -91,6 +130,16 @@ const ATTACK_APPROACH_FACTOR: float = 0.85
 const MOVE_MARKER_RADIUS: float = 0.55
 const INTERACTION_APPROACH_FACTOR: float = 0.8
 const AUTO_ATTACK_ABILITY: String = "starter_slash"
+## The argument that starts the scripted demo of the client.
+const SCRIPTED_DEMO_ARGUMENT: String = "--scripted-demo"
+## The NPC of the scripted demo.
+const DEMO_NPC_ID: String = "quest_giver_mira"
+## The time the demo waits between two requests.
+const DEMO_REQUEST_DELAY: float = 0.35
+## The time the demo waits for the world before it starts.
+const DEMO_WORLD_TIMEOUT: float = 30.0
+## The time the demo waits for one step before it gives up.
+const DEMO_PHASE_TIMEOUT: float = 20.0
 
 
 func _ready() -> void:
@@ -110,6 +159,8 @@ func _ready() -> void:
 	_setup_camera_defaults()
 	_build_landscape()
 	_build_interface()
+	_layout_interface()
+	get_viewport().size_changed.connect(_layout_interface)
 
 	hint_label.text = tr("controls_hint")
 	hint_panels_label.text = tr("controls_hint_panels")
@@ -125,7 +176,14 @@ func _ready() -> void:
 	npc_dialog_panel.accept_quest_requested.connect(_on_accept_quest_requested)
 	npc_dialog_panel.turn_in_quest_requested.connect(_on_turn_in_quest_requested)
 	npc_dialog_panel.trade_requested.connect(_on_trade_requested)
-	quest_tracker_panel.setup(_game_data_registry["items"], _game_data_registry["mobs"])
+	quest_tracker_panel.setup(
+		_game_data_registry["items"],
+		_game_data_registry["mobs"],
+		_game_data_registry["quests"],
+	)
+	_quest_reporter = QuestProgressReporterType.new()
+	_greeting_tracker = NpcGreetingTrackerType.new()
+	_scripted_demo = _has_user_argument(SCRIPTED_DEMO_ARGUMENT)
 	chat_panel.setup(_simulation_config)
 	zone_panel.setup(_simulation_config)
 	zone_panel.zone_selected.connect(_on_zone_selected)
@@ -189,6 +247,7 @@ func _build_interface() -> void:
 	inventory_panel.theme = theme
 	npc_dialog_panel.theme = theme
 	quest_tracker_panel.theme = theme
+	quest_log_panel.theme = theme
 	chat_panel.theme = theme
 	zone_panel.theme = theme
 	hud.theme = theme
@@ -198,6 +257,7 @@ func _build_interface() -> void:
 	# The instances of the mobs are built from the same registry as on the
 	# server, so the manager finds the type of every mob of the zone.
 	_entity_views.set("mob_types_by_instance", _mob_types_by_instance)
+	_entity_views.set("_camera", _camera)
 	_player_views = _entity_views.get("player_views")
 	_mob_views = _entity_views.get("mob_views")
 	_npc_views = _entity_views.get("npc_views")
@@ -216,6 +276,109 @@ func _build_interface() -> void:
 	)
 	_move_marker.name = "MoveMarker"
 	add_child(_move_marker)
+
+
+## Lays the panels of the interface out on the screen.
+##
+## Every panel has a place of its own, so no panel covers another one and the
+## frame of the character stays clear. The places are counted from the size of
+## the window, so the interface keeps its shape when the window is resized.
+func _layout_interface() -> void:
+	var screen: Vector2 = get_viewport().get_visible_rect().size
+	if screen.x <= 0.0 or screen.y <= 0.0:
+		return
+	var right_column: float = screen.x - RIGHT_COLUMN_WIDTH - PANEL_MARGIN
+	# The tracker of the quests and the window of the items stand in one
+	# column on the right, one under the other.
+	_set_panel_rect(
+		quest_tracker_panel,
+		right_column,
+		RIGHT_COLUMN_TOP,
+		RIGHT_COLUMN_WIDTH,
+		TRACKER_HEIGHT,
+	)
+	var inventory_top: float = RIGHT_COLUMN_TOP + TRACKER_HEIGHT + 8.0
+	_set_panel_rect(
+		inventory_panel,
+		right_column,
+		inventory_top,
+		RIGHT_COLUMN_WIDTH,
+		screen.y - inventory_top - 100.0,
+	)
+	# The journal of the quests stands under the frame of the character, so it
+	# does not cover it.
+	_set_panel_rect(
+		quest_log_panel,
+		PANEL_MARGIN,
+		LEFT_COLUMN_TOP,
+		LEFT_COLUMN_WIDTH,
+		LOG_HEIGHT,
+	)
+	# The list of the zones shares the column with the journal, and it only
+	# takes its place when it is open.
+	var chat_top: float = LEFT_COLUMN_TOP + LOG_HEIGHT + 8.0
+	if zone_panel.visible:
+		_set_panel_rect(
+			zone_panel,
+			PANEL_MARGIN,
+			chat_top,
+			ZONE_PANEL_WIDTH,
+			ZONE_PANEL_HEIGHT,
+		)
+		chat_top += ZONE_PANEL_HEIGHT + 8.0
+	_set_panel_rect(
+		chat_panel,
+		PANEL_MARGIN,
+		chat_top,
+		LEFT_COLUMN_WIDTH,
+		screen.y - chat_top - 120.0,
+	)
+	# The line of the last action stands in the middle of the top of the
+	# screen, so the window of the dialogue does not cover it.
+	var status_left: float = 600.0
+	var status_right: float = screen.x - 440.0
+	if status_right - status_left < 280.0:
+		status_left = screen.x * 0.5 - 140.0
+		status_right = status_left + 280.0
+	_set_panel_rect(
+		status_panel,
+		status_left,
+		66.0,
+		status_right - status_left,
+		36.0,
+	)
+	# The window of the dialogue stands over the world and leaves the action
+	# bar free.
+	_set_panel_rect(
+		npc_dialog_panel,
+		screen.x * 0.5 - 260.0,
+		screen.y - 430.0,
+		520.0,
+		290.0,
+	)
+
+
+## Places one panel of the interface on the screen.
+##
+## The panel keeps the place it is given, so the panels of the interface never
+## cover each other.
+func _set_panel_rect(
+	panel: Control,
+	left: float,
+	top: float,
+	width: float,
+	height: float,
+) -> void:
+	if panel == null:
+		return
+	panel.anchor_left = 0.0
+	panel.anchor_top = 0.0
+	panel.anchor_right = 0.0
+	panel.anchor_bottom = 0.0
+	panel.offset_left = left
+	panel.offset_top = top
+	panel.offset_right = left + width
+	panel.offset_bottom = top + height
 
 
 ## Collects the positions of the NPCs and the mobs, so that no prop is placed
@@ -516,6 +679,8 @@ func _process(_delta: float) -> void:
 	_update_camera(_delta)
 	_update_move_marker()
 	_update_pointer_hover()
+	_update_npc_greetings()
+	_advance_scripted_demo(_delta)
 
 
 func _on_hello_accepted(protocol: int, player_id: int) -> void:
@@ -624,6 +789,7 @@ func _on_world_snapshot(snapshot: Dictionary) -> void:
 		"positions": positions,
 	}
 	_player_health_states = player_health_states
+	_local_position = positions.get(_local_player_id, _local_position)
 	_mob_states = new_mob_states
 	_drop_states = new_drop_states
 	_npc_states = new_npc_states
@@ -649,9 +815,9 @@ func _on_world_snapshot(snapshot: Dictionary) -> void:
 		if not _mob_states.has(mob_id):
 			_entity_views.call("remove_mob_view", mob_id)
 		else:
-			var mob_view: Node3D = _mob_views[mob_id]
+			# The body of a dead mob stays in the world, so the clip of the
+			# death is shown before the mob comes back.
 			_set_mob_pose(mob_id)
-			mob_view.visible = float(_mob_states[mob_id]["health"]) > 0.0
 	var existing_drop_ids: Array = _drop_views.keys()
 	for drop_id: int in existing_drop_ids:
 		if not _drop_states.has(drop_id):
@@ -663,7 +829,14 @@ func _on_world_snapshot(snapshot: Dictionary) -> void:
 			_terrain_position(_drop_states[drop_id]["position"])
 			+ Vector3(0.0, float(_simulation_config["loot_visual_radius"]), 0.0)
 		)
-	_entity_views.call("flash_damaged_entities", _mob_states, _player_health_states)
+	_entity_views.call(
+		"flash_damaged_entities",
+		_mob_states,
+		_player_health_states,
+		_local_player_id,
+		_local_position,
+	)
+	_report_quest_changes()
 	_update_unit_frame()
 	_update_inventory_panel()
 	_update_quest_tracker()
@@ -788,7 +961,7 @@ func _set_mob_pose(mob_id: String) -> void:
 ## server reported for it.
 func _update_nameplates() -> void:
 	if _entity_views != null:
-		_entity_views.call("update_nameplates", _player_health_states)
+		_entity_views.call("update_nameplates", _player_health_states, _local_player_id)
 
 
 ## Toggles the inventory panel.
@@ -804,6 +977,9 @@ func _toggle_chat_panel() -> void:
 ## Toggles the zone panel.
 func _toggle_zone_panel() -> void:
 	zone_panel.visible = not zone_panel.visible
+	# The list of the zones takes a place of its own, so the panels around it
+	# move away from it.
+	_layout_interface()
 
 
 ## Asks the server to move the player to another zone.
@@ -933,8 +1109,11 @@ func _update_entity_nameplates() -> void:
 	_entity_views.call(
 		"update_entity_nameplates",
 		_mob_states,
+		_npc_states,
 		_quest_states,
 		_target_mob_id,
+		_local_position,
+		_camera,
 	)
 
 
@@ -1775,3 +1954,490 @@ func _is_finite_number(value: Variant) -> bool:
 		(value_type == TYPE_INT or value_type == TYPE_FLOAT)
 		and is_finite(float(value))
 	)
+
+## Reports the changes of the quests to the player.
+##
+## The reporter compares the quest states of the last snapshot with the states
+## of the new one, so the player hears about a new quest, about the progress
+## of a quest, and about a quest that is ready to be handed in.
+func _report_quest_changes() -> void:
+	if _quest_reporter == null:
+		return
+	for message: Dictionary in _quest_reporter.update(_quest_states):
+		var key: String = str(message.get("key", ""))
+		var params: Array = message.get("params", [])
+		var text: String = ""
+		match key:
+			"quest_accepted":
+				text = tr("quest_accepted") % tr(str(params[0]))
+			"quest_progress":
+				text = tr("quest_progress") % [
+					tr(str(params[0])),
+					int(params[1]),
+					int(params[2]),
+				]
+			"quest_ready":
+				text = tr("quest_ready") % [
+					tr(str(params[0])),
+					int(params[1]),
+					int(params[2]),
+				]
+			"quest_done":
+				text = tr("quest_done") % tr(str(params[0]))
+		if text.is_empty():
+			continue
+		_push_quest_log(text)
+
+
+## Shows a line of the log of the quests and in the status line.
+func _push_quest_log(text: String) -> void:
+	if quest_log_panel != null:
+		quest_log_panel.call("push_message", text)
+	_set_status_message(text)
+
+
+## Greets the NPCs the player walked into.
+##
+## An NPC greets the player once when the player comes into its reach, and
+## the NPC turns towards the player, so the quest giver answers the approach
+## of the player.
+func _update_npc_greetings() -> void:
+	if _greeting_tracker == null or _local_player_id == 0:
+		return
+	var greetings: Array = _greeting_tracker.update(
+		_local_position,
+		_npc_states,
+		_game_data_registry.get("npcs", {}),
+	)
+	for npc_id: String in greetings:
+		_greet_npc(npc_id)
+
+
+## Greets the player with one NPC.
+func _greet_npc(npc_id: String) -> void:
+	var npc_definition: Dictionary = _game_data_registry.get("npcs", {}).get(npc_id, {})
+	var name_key: String = str(npc_definition.get("name_key", npc_id))
+	_set_status_message(tr("npc_greeting") % tr(name_key))
+	if _entity_views != null:
+		_entity_views.call("face_entity_towards", "npc_%s" % npc_id, _local_position)
+
+
+## Reports whether the command line holds an argument of the project.
+func _has_user_argument(argument: String) -> bool:
+	for value: String in OS.get_cmdline_user_args():
+		if value == argument:
+			return true
+	return false
+
+
+## Plays the scripted demo of the client.
+##
+## The demo plays the game with the same requests that the mouse and the keys
+## of the player send: it walks to the quest giver, takes a quest, defeats
+## the mobs of the objective, and hands the quest in. Every step is written
+## into the log of the client, so the run of the demo shows what happened.
+func _advance_scripted_demo(delta: float) -> void:
+	if not _scripted_demo:
+		return
+	_demo_elapsed += delta
+	if _demo_elapsed > 180.0 and _demo_step != "done":
+		_demo_log_line("FAILED the demo did not finish in time")
+		_demo_goto("done")
+		return
+	# The demo never acts for a dead character: the player waits for the
+	# respawn of the server and the demo continues afterwards.
+	if _demo_wait_for_respawn():
+		return
+	match _demo_step:
+		"":
+			_demo_goto("wait_world")
+		"wait_world":
+			if _npc_states.is_empty() or _mob_states.is_empty():
+				return
+			_demo_log_line(
+				"WORLD npcs=%d mobs=%d" % [_npc_states.size(), _mob_states.size()]
+			)
+			_demo_goto("goto_npc")
+		"goto_npc":
+			if not _npc_states.has(DEMO_NPC_ID):
+				_demo_log_line("FAILED the quest giver is not in the zone")
+				_demo_goto("done")
+				return
+			var npc_position: Vector3 = _npc_states[DEMO_NPC_ID]["position"]
+			if _horizontal_distance(_local_position, npc_position) > _npc_interaction_reach(DEMO_NPC_ID):
+				_travel_to_entity(
+					"talk",
+					DEMO_NPC_ID,
+					npc_position,
+					_npc_interaction_reach(DEMO_NPC_ID),
+				)
+				return
+			_demo_log_line("AT_NPC distance=%.2f" % _horizontal_distance(
+				_local_position,
+				npc_position,
+			))
+			_demo_goto("accept")
+		"accept":
+			if _demo_elapsed < _demo_next_request_at:
+				return
+			_demo_next_request_at = _demo_elapsed + DEMO_REQUEST_DELAY
+			var quest_id: String = _demo_available_quest_id()
+			if quest_id.is_empty():
+				# The dialogue of the NPC is not ready yet, so the demo asks
+				# again and waits for the answer of the server.
+				_request_nearest_npc()
+				if _demo_elapsed - _demo_phase_started_at > DEMO_PHASE_TIMEOUT:
+					_demo_log_line("FAILED the quest giver offers no quest")
+					_demo_goto("done")
+				return
+			if not _demo_press_quest_button(quest_id):
+				return
+			_demo_quest_id = quest_id
+			_demo_quest_cache = _demo_quest_state_from_dialogue(quest_id)
+			_demo_log_line("QUEST_ACCEPTED quest=%s" % quest_id)
+			_demo_goto("goto_mob")
+		"goto_mob":
+			if _demo_kills >= _demo_objective_count():
+				# The demo has defeated enough mobs, and it waits for the count of
+				# the server before it hands the quest in.
+				if _demo_objective_progress() >= _demo_objective_count():
+					_demo_log_line("OBJECTIVE_DONE progress=%d" % _demo_objective_progress())
+					_demo_goto("goto_npc_turnin")
+				return
+			var target_mob_id: String = _demo_target_mob_id()
+			if target_mob_id.is_empty():
+				# The quest of the snapshot or the mob of the objective is
+				# not known yet, so the demo waits for the next snapshot.
+				if _demo_objective_progress() >= _demo_objective_count():
+					_demo_log_line("OBJECTIVE_DONE progress=%d" % _demo_objective_progress())
+					_demo_goto("goto_npc_turnin")
+					return
+				if _demo_elapsed - _demo_phase_started_at > DEMO_PHASE_TIMEOUT:
+					_demo_log_line("FAILED no mob of the objective is left")
+					_demo_goto("done")
+				return
+			_demo_mob_id = target_mob_id
+			_demo_log_line("ATTACK mob=%s" % target_mob_id)
+			# The window of the dialogue is closed before the fight, so the fight
+			# is seen without a window over it.
+			npc_dialog_panel.hide_panel()
+			_begin_auto_attack(target_mob_id)
+			_demo_goto("fight")
+		"fight":
+			_demo_heal_if_needed()
+			_demo_drink_if_needed()
+			var mob_state: Dictionary = _mob_states.get(_demo_mob_id, {})
+			if mob_state.is_empty():
+				_demo_goto("goto_mob")
+				return
+			if float(mob_state.get("health", 0.0)) > 0.0:
+				return
+			if not _demo_killed_mob_ids.has(_demo_mob_id):
+				_demo_killed_mob_ids.append(_demo_mob_id)
+				_demo_kills += 1
+				# The mob leaves its loot on the ground, so the demo picks it up
+				# and can drink a potion later.
+				_request_nearest_loot()
+				_demo_log_line("MOB_DEAD mob=%s kills=%d" % [_demo_mob_id, _demo_kills])
+			_demo_goto("wait_respawn")
+		"wait_respawn":
+			_demo_heal_if_needed()
+			_demo_drink_if_needed()
+			# The progress of the quest comes from the server, so the demo knows
+			# how many defeats the quest counts even when the player died in the
+			# middle of the fight and the demo missed the moment of the defeat.
+			if _demo_objective_progress() >= _demo_objective_count():
+				_demo_log_line("OBJECTIVE_DONE progress=%d" % _demo_objective_progress())
+				_demo_goto("goto_npc_turnin")
+				return
+			if _demo_kills >= _demo_objective_count():
+				# The server counts the defeats a little later than the demo does,
+				# so the demo waits for the count of the server.
+				_demo_log_line("WAITING the count of the server")
+				return
+			var mob_state: Dictionary = _mob_states.get(_demo_mob_id, {})
+			if not mob_state.is_empty():
+				if float(mob_state.get("health", 0.0)) > 0.0:
+					_demo_log_line("MOB_RESPAWNED mob=%s" % _demo_mob_id)
+				_demo_goto("goto_mob")
+		"goto_npc_turnin":
+			if not _npc_states.has(DEMO_NPC_ID):
+				_demo_goto("done")
+				return
+			var npc_position: Vector3 = _npc_states[DEMO_NPC_ID]["position"]
+			if _horizontal_distance(_local_position, npc_position) > _npc_interaction_reach(DEMO_NPC_ID):
+				_travel_to_entity(
+					"talk",
+					DEMO_NPC_ID,
+					npc_position,
+					_npc_interaction_reach(DEMO_NPC_ID),
+				)
+				return
+			if _demo_elapsed < _demo_next_request_at:
+				return
+			var talk_error: Error = _client_net.request_npc_interact(DEMO_NPC_ID, "talk", "")
+			if talk_error != OK:
+				_demo_log_line("FAILED the talk request failed")
+				_demo_goto("done")
+				return
+			_demo_next_request_at = _demo_elapsed + DEMO_REQUEST_DELAY
+			_demo_log_line("AT_NPC for the hand in")
+			_demo_goto("turn_in")
+		"turn_in":
+			if _demo_elapsed < _demo_next_request_at:
+				return
+			if not _demo_press_quest_button(_demo_quest_id):
+				# The dialogue still shows the old state of the quest, so the
+				# demo talks to the NPC again.
+				if _demo_elapsed - _demo_phase_started_at > DEMO_PHASE_TIMEOUT:
+					_demo_log_line("FAILED the quest cannot be handed in")
+					_demo_goto("done")
+					return
+				_demo_goto("goto_npc_turnin")
+				return
+			_demo_next_request_at = _demo_elapsed + DEMO_REQUEST_DELAY
+			_demo_log_line("QUEST_TURNED_IN quest=%s" % _demo_quest_id)
+			_demo_goto("done")
+		"done":
+			return
+
+
+## Waits while the character of the demo is dead.
+##
+## The mobs of the zone can reach the player, so the demo waits for the
+## respawn of the server instead of playing for a dead character.
+func _demo_wait_for_respawn() -> bool:
+	var health: float = _local_player_health()
+	if health <= 0.0:
+		if not _demo_player_was_dead:
+			_demo_player_was_dead = true
+			_demo_log_line("PLAYER_DEAD")
+		return true
+	if _demo_player_was_dead:
+		_demo_player_was_dead = false
+		_demo_log_line("PLAYER_RESPAWNED")
+		# The wait for the respawn is not a part of the step, so the step
+		# starts again with the time it has left.
+		_demo_phase_started_at = _demo_elapsed
+	return false
+
+
+## Drinks a potion when the health of the player runs low.
+##
+## The mobs of the zone leave potions on the ground, so the demo picks the
+## loot up and drinks a potion when the mobs hurt it too much.
+func _demo_drink_if_needed() -> void:
+	if _demo_elapsed < _demo_next_potion_at:
+		return
+	var health: float = _local_player_health()
+	if health <= 0.0 or health >= 60.0:
+		return
+	for slot: Dictionary in _inventory_state:
+		if str(slot.get("item_id", "")) != "minor_potion":
+			continue
+		var use_error: Error = _client_net.request_use_item("minor_potion")
+		if use_error != OK:
+			return
+		_demo_next_potion_at = _demo_elapsed + 2.0
+		_demo_log_line("POTION")
+		return
+
+
+## Starts a step of the demo.
+##
+## The moment of the step is remembered, so a step that waits for the server
+## gives up after a while instead of waiting forever.
+func _demo_goto(step: String) -> void:
+	_demo_step = step
+	_demo_phase_started_at = _demo_elapsed
+	if step == "done":
+		_demo_log_line("DONE")
+
+
+## Heals the player when the mobs of the zone hurt it too much.
+##
+## The demo fights the mobs of the zone, and several of them reach the player
+## at the same time, so the demo uses the heal of the class when the health
+## of the player runs low.
+func _demo_heal_if_needed() -> void:
+	if _demo_elapsed < _demo_next_heal_at:
+		return
+	var health: float = _local_player_health()
+	if health <= 0.0 or health >= 70.0:
+		return
+	var target: String = _demo_mob_id
+	if target.is_empty():
+		for mob_id: String in _mob_states:
+			target = mob_id
+			break
+	if target.is_empty():
+		return
+	var heal_error: Error = _client_net.request_ability_cast("second_wind", target)
+	if heal_error != OK:
+		return
+	_demo_next_heal_at = _demo_elapsed + 10.0
+	_demo_log_line("HEAL")
+
+
+## Returns the health of the local player of the client.
+func _local_player_health() -> float:
+	var player_states: Dictionary = _player_health_states
+	var state: Dictionary = player_states.get(_local_player_id, {})
+	return float(state.get("health", 0.0))
+
+
+## Returns the quest of the dialogue that the player can take right now.
+##
+## The demo fights the mobs of the zone, so it takes a quest that asks for
+## the defeat of a kind of mob that is in the zone. A quest of another kind
+## is only taken when there is no other quest.
+func _demo_available_quest_id() -> String:
+	var entries: Array = npc_dialog_panel.call("quest_entries")
+	var fallback: String = ""
+	for entry: Variant in entries:
+		if not entry is Dictionary:
+			continue
+		var quest_entry: Dictionary = entry
+		if str(quest_entry.get("status", "")) != "available":
+			continue
+		var quest_id: String = str(quest_entry.get("quest_id", ""))
+		# The demo fights the mobs of the zone, so it takes a quest that asks
+		# for the defeat of a kind of mob.
+		if str(quest_entry.get("objective_type", "")) != "kill":
+			continue
+		if fallback.is_empty():
+			fallback = quest_id
+		var target_type: String = str(quest_entry.get("objective_target", ""))
+		if _demo_mob_type_in_zone(target_type):
+			return quest_id
+	return fallback
+
+
+## Reports whether a kind of mob is in the zone of the demo.
+##
+## The mobs of the last snapshot are the mobs of the zone, so the demo takes
+## a quest about one of them.
+func _demo_mob_type_in_zone(mob_type: String) -> bool:
+	for mob_id: String in _mob_states:
+		if str(_mob_types_by_instance.get(mob_id, "")) == mob_type:
+			return true
+	return false
+
+
+## Presses the button of a quest of the dialogue.
+func _demo_press_quest_button(quest_id: String) -> bool:
+	var entries: Array = npc_dialog_panel.call("quest_entries")
+	var quest_rows: VBoxContainer = npc_dialog_panel.get_node_or_null("DialogRoot/QuestRows")
+	if quest_rows == null:
+		return false
+	var row_count: int = mini(entries.size(), quest_rows.get_child_count())
+	for index: int in range(row_count):
+		var entry: Variant = entries[index]
+		if not entry is Dictionary:
+			continue
+		if str((entry as Dictionary).get("quest_id", "")) != quest_id:
+			continue
+		var row: Node = quest_rows.get_child(index)
+		if not row is HBoxContainer:
+			return false
+		var action_button: Button = (row as HBoxContainer).get_child(1)
+		if action_button.disabled:
+			return false
+		action_button.pressed.emit()
+		return true
+	return false
+
+
+## Returns the state of the quest of the demo from the last snapshot.
+##
+## The state is kept, so the demo knows the objective of the quest even when
+## a snapshot does not carry the quest yet.
+func _demo_quest_entry() -> Dictionary:
+	for entry: Variant in _quest_states:
+		if not entry is Array or (entry as Array).size() < 7:
+			continue
+		if str((entry as Array)[0]) != _demo_quest_id:
+			continue
+		var state: Dictionary = {
+			"status": str((entry as Array)[1]),
+			"progress": int((entry as Array)[2]),
+			"count": int((entry as Array)[3]),
+			"objective_type": str((entry as Array)[5]),
+			"objective_target": str((entry as Array)[6]),
+		}
+		_demo_quest_cache = state
+		return state
+	if _demo_quest_cache.is_empty():
+		return {}
+	return _demo_quest_cache.duplicate()
+
+
+## Returns the state of a quest of the dialogue of the NPC.
+##
+## The state comes from the dialogue, so the demo knows the objective of the
+## quest before the next snapshot carries it.
+func _demo_quest_state_from_dialogue(quest_id: String) -> Dictionary:
+	var entries: Array = npc_dialog_panel.call("quest_entries")
+	for entry: Variant in entries:
+		if not entry is Dictionary:
+			continue
+		var quest_entry: Dictionary = entry
+		if str(quest_entry.get("quest_id", "")) != quest_id:
+			continue
+		return {
+			"status": str(quest_entry.get("status", "")),
+			"progress": int(quest_entry.get("progress", 0)),
+			"count": maxi(int(quest_entry.get("objective_count", 1)), 1),
+			"objective_type": str(quest_entry.get("objective_type", "")),
+			"objective_target": str(quest_entry.get("objective_target", "")),
+		}
+	return {}
+
+
+## Returns how many mobs the quest of the demo asks for.
+func _demo_objective_count() -> int:
+	var entry: Dictionary = _demo_quest_entry()
+	return maxi(int(entry.get("count", 1)), 1)
+
+
+## Returns how many mobs of the objective the quest of the demo counts.
+##
+## The number comes from the server, so the demo keeps the right count even
+## when the player dies in the middle of a fight and the demo misses the
+## moment of the defeat of a mob.
+func _demo_objective_progress() -> int:
+	var entry: Dictionary = _demo_quest_entry()
+	return maxi(int(entry.get("progress", 0)), 0)
+
+
+## Returns the mob the demo has to defeat next.
+##
+## A mob that was defeated comes back after the respawn, so the demo does
+## not keep a list of the defeated mobs: the progress of the quest tells
+## the demo how many defeats are still needed, and the mob that is alive is
+## the next target.
+func _demo_target_mob_id() -> String:
+	var entry: Dictionary = _demo_quest_entry()
+	if entry.is_empty():
+		return ""
+	if str(entry.get("objective_type", "")) != "kill":
+		return ""
+	var target_type: String = str(entry.get("objective_target", ""))
+	var fallback: String = ""
+	for mob_id: String in _mob_states:
+		if str(_mob_types_by_instance.get(mob_id, "")) != target_type:
+			continue
+		if float(_mob_states[mob_id].get("health", 0.0)) <= 0.0:
+			continue
+		if _demo_killed_mob_ids.has(mob_id):
+			# The mob came back after the respawn, so it is a target again.
+			fallback = mob_id
+			continue
+		return mob_id
+	return fallback
+
+
+## Writes a line of the demo into the log of the client.
+func _demo_log_line(text: String) -> void:
+	print("DEMO %s" % text)
+	_set_status_message(text)

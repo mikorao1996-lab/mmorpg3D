@@ -34,6 +34,41 @@ const NAMEPLATE_LABEL_OFFSET: float = 0.14
 const INTERPOLATION_SMOOTHNESS: float = 14.0
 const TELEPORT_DISTANCE_SQUARED: float = 64.0
 const FACING_MOVE_EPSILON_SQUARED: float = 0.0004
+## The extra distance that the reaction to an attack may have.
+##
+## The view of a mob walks towards the place of the last snapshot, so the
+## distance between the view and the place of the server is a little larger
+## than the distance of the server.
+const ATTACK_REACTION_TOLERANCE: float = 0.9
+## The time a dead body stays in the world before it is taken away.
+##
+## The body of a dead mob lies on the ground and plays the clip of the death.
+## The body is taken away when the clip is over, so the world does not fill
+## up with the corpses of the mobs that were defeated.
+const CORPSE_SECONDS: float = 2.6
+## The color of a dead body.
+##
+## A dead body is dark red, so the player tells it apart from a living mob.
+## The toon shader of the client lights the body of a mob strongly, so the
+## color of the shader is much darker than the color of the body on the
+## screen: a dark red of the shader is a dark red of the screen, and it is
+## told apart from the peach of a living slime and from the cream of a rat.
+const CORPSE_COLOR: Color = Color(0.15, 0.01, 0.006)
+
+## The light lean of a body that fell on the ground.
+##
+## Every body falls a little to the side, so the corpses of the mobs do not
+## stand in a row in the same pose.
+const CORPSE_LEAN_DEGREES: float = 14.0
+## The distance at which the name of a mob or of an NPC is shown.
+##
+## The names of the entities that stand close to each other cover each
+## other, so the name is only shown for the entities that are near the player
+## and for the entity the player aims at.
+const NAMEPLATE_NAME_RANGE: float = 7.0
+## The distance between two names on the screen that is too small to read
+## them both.
+const NAMEPLATE_SCREEN_GAP: float = 90.0
 
 const NAME_COLOR_PLAYER: Color = Color(0.55, 0.85, 1.0)
 const NAME_COLOR_PARTY: Color = Color(0.35, 0.95, 0.45)
@@ -47,6 +82,8 @@ var mob_views: Dictionary = {}
 var npc_views: Dictionary = {}
 var drop_views: Dictionary = {}
 var mob_types_by_instance: Dictionary = {}
+## The camera of the client, so the names of the mobs can be placed on the screen.
+var _camera: Camera3D = null
 
 var _root: Node3D = null
 var _quality: int = GraphicsQualityType.Quality.MEDIUM
@@ -64,6 +101,14 @@ var _npc_nameplates: Dictionary = {}
 var _target_poses: Dictionary = {}
 var _animation_positions: Dictionary = {}
 var _character_animators: Dictionary = {}
+## The mobs that are dead, so their bodies are told apart from the living.
+var _dead_mobs: Dictionary = {}
+## The time every dead body stays in the world.
+var _corpse_timers: Dictionary = {}
+## The tweens of the flash of the bodies that were hit.
+var _flash_tweens: Dictionary = {}
+## The color of the body of every mob, so a dead body gets its color back.
+var _mob_body_colors: Dictionary = {}
 
 
 ## Connects the manager to the scene and to the game data.
@@ -281,6 +326,7 @@ func ensure_mob_view(mob_id: String) -> void:
 	mob_view.set_meta("character_material", built["material"])
 	_root.add_child(mob_view)
 	mob_views[mob_id] = mob_view
+	_mob_body_colors[mob_id] = mob_color
 	var animation_player: AnimationPlayer = built.get("animation_player", null)
 	if use_glb and animation_player != null:
 		# The model of the mob carries the clips of the animation, so the mob
@@ -305,6 +351,9 @@ func ensure_mob_view(mob_id: String) -> void:
 
 
 ## Builds the view of an NPC.
+##
+## An NPC uses the model of the character of the project, so it carries a
+## skeleton and stands in the world as a living body instead of a shape.
 func ensure_npc_view(npc_id: String) -> void:
 	if npc_views.has(npc_id) or _root == null:
 		return
@@ -313,17 +362,41 @@ func ensure_npc_view(npc_id: String) -> void:
 	npc_view.name = "Npc_%s" % npc_id
 	var body_height: float = float(_config["player_visual_height"])
 	var body_radius: float = float(_config["player_visual_radius"])
-	var built: Dictionary = CharacterMeshBuilderType.build_character(
-		npc_view,
-		Color(0.85, 0.72, 0.3),
-		false,
-		_quality,
-		body_height,
-		body_radius,
+	var npc_color: Color = Color(0.85, 0.72, 0.3)
+	var use_glb: bool = (
+		_quality >= CharacterMeshBuilderType.Quality.MEDIUM
+		and ResourceLoader.exists(CHARACTER_GLB_PATH)
 	)
+	var built: Dictionary
+	if use_glb:
+		built = CharacterMeshBuilderType.build_glb_character(
+			npc_view,
+			CHARACTER_GLB_PATH,
+			npc_color,
+			false,
+			_quality,
+			body_height,
+			body_radius,
+		)
+	else:
+		built = CharacterMeshBuilderType.build_character(
+			npc_view,
+			npc_color,
+			false,
+			_quality,
+			body_height,
+			body_radius,
+		)
 	npc_view.set_meta("character_material", built["material"])
 	_root.add_child(npc_view)
 	npc_views[npc_id] = npc_view
+	var animation_player: AnimationPlayer = built.get("animation_player", null)
+	if use_glb and animation_player != null:
+		# The NPC breathes and moves on its own, so it waits for the player
+		# like a living character.
+		var animator: RefCounted = CharacterAnimatorType.new()
+		if bool(animator.call("setup", animation_player)):
+			_character_animators["npc_%s" % npc_id] = animator
 	var nameplate: Dictionary = _build_nameplate(
 		npc_view,
 		body_height + 0.4,
@@ -376,6 +449,9 @@ func remove_mob_view(mob_id: String) -> void:
 	mob_views.erase(mob_id)
 	_mob_nameplates.erase(mob_id)
 	_animation_positions.erase("mob_%s" % mob_id)
+	_dead_mobs.erase(mob_id)
+	_corpse_timers.erase(mob_id)
+	_mob_body_colors.erase(mob_id)
 	_character_animators.erase("mob_%s" % mob_id)
 	clear_entity_target("mob_%s" % mob_id)
 	_previous_health.erase("mob_%s" % mob_id)
@@ -389,6 +465,7 @@ func remove_npc_view(npc_id: String) -> void:
 	npc_view.queue_free()
 	npc_views.erase(npc_id)
 	_npc_nameplates.erase(npc_id)
+	_character_animators.erase("npc_%s" % npc_id)
 	clear_entity_target("npc_%s" % npc_id)
 
 
@@ -421,6 +498,7 @@ func set_player_color(peer_id: int, color: Color) -> void:
 func update_character_animations(delta: float) -> void:
 	if delta <= 0.0 or not is_finite(delta):
 		return
+	_advance_corpse_timers(delta)
 	for peer_id: Variant in player_views:
 		var player_view: Node3D = player_views[peer_id]
 		var entity_key: String = "player_%d" % int(peer_id)
@@ -494,7 +572,10 @@ func set_party_members(members: Array) -> void:
 ##
 ## The plate of a player shows the level, the health, and the resource that the
 ## server reported for it.
-func update_nameplates(player_health_states: Dictionary) -> void:
+func update_nameplates(
+	player_health_states: Dictionary,
+	local_player_id: int = 0,
+) -> void:
 	for player_id: Variant in player_health_states:
 		var player_view: PlayerBodyAdapter = player_views.get(player_id)
 		if player_view == null:
@@ -509,6 +590,12 @@ func update_nameplates(player_health_states: Dictionary) -> void:
 		)
 		var name_label: Label3D = player_view.get_node_or_null("Nameplate/LevelLabel")
 		if name_label == null:
+			continue
+		# The name of the local player is in the frame of the player in the
+		# corner of the screen, so the name above the head of the character is
+		# hidden: it would only cover the names of the mobs near the player.
+		if int(player_id) == local_player_id:
+			name_label.visible = false
 			continue
 		var display_name: String = str(_player_names.get(player_id, ""))
 		var color: Color = (
@@ -547,9 +634,38 @@ func _mob_body_color(mob_def: Dictionary, is_boss: bool) -> Color:
 ## so the screen stays clean in a peaceful zone.
 func update_entity_nameplates(
 	mob_states: Dictionary,
+	npc_states: Dictionary,
 	quest_states: Array,
 	target_mob_id: String,
+	player_position: Vector3 = Vector3.ZERO,
+	camera: Camera3D = null,
 ) -> void:
+	# Several instances of the same kind of mob often stand near each other,
+	# and their names cover each other on the screen. The name of a kind of mob
+	# is therefore shown for one instance of it: the one that is nearest to
+	# the player. The mob the player aims at is always named.
+	var nearest_by_type: Dictionary = {}
+	for mob_id: String in mob_states:
+		var state: Dictionary = mob_states[mob_id]
+		if float(state.get("health", 0.0)) <= 0.0:
+			continue
+		var mob_type: String = str(mob_types_by_instance.get(mob_id, mob_id))
+		var distance: float = _horizontal_distance(
+			player_position,
+			state.get("position", Vector3.ZERO),
+		)
+		if distance > NAMEPLATE_NAME_RANGE and mob_id != target_mob_id:
+			continue
+		if not nearest_by_type.has(mob_type):
+			nearest_by_type[mob_type] = mob_id
+			continue
+		var current_id: String = str(nearest_by_type[mob_type])
+		var current_distance: float = _horizontal_distance(
+			player_position,
+			(mob_states[current_id] as Dictionary).get("position", Vector3.ZERO),
+		)
+		if distance < current_distance:
+			nearest_by_type[mob_type] = mob_id
 	for mob_id: String in mob_states:
 		var nameplate: Dictionary = _mob_nameplates.get(mob_id, {})
 		if nameplate.is_empty():
@@ -557,10 +673,126 @@ func update_entity_nameplates(
 		var state: Dictionary = mob_states[mob_id]
 		var health: float = float(state.get("health", 0.0))
 		var max_health: float = float(state.get("max_health", 1.0))
-		_update_nameplate_bar(nameplate, health, max_health, mob_id == target_mob_id)
+		var is_target: bool = mob_id == target_mob_id
+		_update_nameplate_bar(nameplate, health, max_health, is_target)
+		# The name of a mob is shown for the mob the player aims at and for the
+		# nearest instance of every kind of mob, so the names of the mobs that
+		# stand close to each other do not cover each other.
+		var mob_type: String = str(mob_types_by_instance.get(mob_id, mob_id))
+		var named_instance: bool = (
+			str(nearest_by_type.get(mob_type, "")) == mob_id
+		)
+		var show_name: bool = (
+			not _dead_mobs.has(mob_id)
+			and (is_target or named_instance)
+		)
+		if show_name and not is_target and camera != null:
+			# Two names that cover each other on the screen are unreadable, so
+			# the name of the mob that stands farther from the camera is hidden.
+			show_name = not _name_covers_another(
+				mob_id,
+				nearest_by_type,
+				target_mob_id,
+				camera,
+			)
+		nameplate["label"].visible = show_name
 	for npc_id: String in _npc_nameplates:
 		var nameplate: Dictionary = _npc_nameplates[npc_id]
 		nameplate["marker"].text = _quest_marker(npc_id, quest_states)
+		var npc_state: Dictionary = npc_states.get(npc_id, {})
+		var npc_distance: float = _horizontal_distance(
+			player_position,
+			npc_state.get("position", Vector3.ZERO),
+		)
+		nameplate["label"].visible = npc_distance <= NAMEPLATE_NAME_RANGE
+
+
+## Reports whether the name of a mob covers the name of another mob.
+##
+## The names of the mobs that stand close to each other cover each other on
+## the screen. The name of the mob that is nearer to the camera wins, so the
+## screen shows every name at its place.
+func _name_covers_another(
+	mob_id: String,
+	nearest_by_type: Dictionary,
+	target_mob_id: String,
+	camera: Camera3D,
+) -> bool:
+	var own_rect: Rect2 = _nameplate_screen_rect(mob_id, camera)
+	if own_rect.size == Vector2.ZERO:
+		return false
+	var own_distance: float = _view_distance_to_camera(mob_id, camera)
+	# The name of the mob the player aims at always stays on the screen, so
+	# the name that covers it is hidden.
+	if not target_mob_id.is_empty() and target_mob_id != mob_id:
+		var target_rect: Rect2 = _nameplate_screen_rect(target_mob_id, camera)
+		if target_rect.size != Vector2.ZERO and _nameplates_overlap(own_rect, target_rect):
+			return true
+	for other_type: String in nearest_by_type:
+		var other_id: String = str(nearest_by_type[other_type])
+		if other_id == mob_id or other_id == target_mob_id:
+			continue
+		var other_rect: Rect2 = _nameplate_screen_rect(other_id, camera)
+		if other_rect.size == Vector2.ZERO:
+			continue
+		if not _nameplates_overlap(own_rect, other_rect):
+			continue
+		# The name of the mob that stands farther from the camera is hidden.
+		if own_distance >= _view_distance_to_camera(other_id, camera):
+			return true
+	return false
+
+
+## Reports whether two names cover each other on the screen.
+##
+## The names of the mobs are long, so two names of mobs that stand near each
+## other touch even when their middles are far from each other. The boxes of
+## the names are compared, so the text of one name never runs over the text of
+## another name.
+func _nameplates_overlap(first: Rect2, second: Rect2) -> bool:
+	return second.grow(NAMEPLATE_SCREEN_GAP * 0.05).intersects(first, true)
+
+
+## Returns the place of the name of a mob on the screen.
+##
+## The place is a box, so the whole name is measured and not only its middle.
+## The box is empty when the camera does not see the mob.
+func _nameplate_screen_rect(mob_id: String, camera: Camera3D) -> Rect2:
+	var nameplate: Dictionary = _mob_nameplates.get(mob_id, {})
+	if nameplate.is_empty():
+		return Rect2()
+	var label: Label3D = nameplate.get("label", null)
+	if label == null or not is_instance_valid(label):
+		return Rect2()
+	var box: AABB = label.get_aabb()
+	if box.size.length() <= 0.0:
+		return Rect2()
+	var result: Rect2 = Rect2()
+	var has_point: bool = false
+	for corner_x: float in [box.position.x, box.end.x]:
+		for corner_y: float in [box.position.y, box.end.y]:
+			for corner_z: float in [box.position.z, box.end.z]:
+				var world_point: Vector3 = (
+					label.global_transform * Vector3(corner_x, corner_y, corner_z)
+				)
+				if camera.is_position_behind(world_point):
+					return Rect2()
+				var screen_point: Vector2 = camera.unproject_position(world_point)
+				if not has_point:
+					result = Rect2(screen_point, Vector2.ZERO)
+					has_point = true
+				else:
+					result = result.expand(screen_point)
+	return result
+
+
+
+## Returns how far the body of a mob is from the camera.
+func _view_distance_to_camera(mob_id: String, camera: Camera3D) -> float:
+	var view: Node3D = mob_views.get(mob_id)
+	if view == null or not is_instance_valid(view):
+		return INF
+	return view.global_position.distance_to(camera.global_position)
 
 
 ## Shows the marker of the quests above an NPC.
@@ -689,9 +921,14 @@ func _update_nameplate_bar(
 ## The server reports the health of the mobs and of the players, so a drop of
 ## the value means that the entity was hit. The number of the damage floats up
 ## over the entity.
+##
+## A mob that hit the player is shown as well: the mob turns towards the
+## player and plays the clip of the attack.
 func flash_damaged_entities(
 	mob_states: Dictionary,
 	player_health_states: Dictionary,
+	local_player_id: int = 0,
+	local_position: Vector3 = Vector3.ZERO,
 ) -> void:
 	for mob_id: String in mob_states:
 		_show_change(
@@ -699,12 +936,200 @@ func flash_damaged_entities(
 			float(mob_states[mob_id].get("health", 0.0)),
 			mob_views.get(mob_id),
 		)
+	# The health of the local player is read before the change is written,
+	# because the drop of the health is the sign that a mob hit the player.
+	var local_key: String = "player_%d" % local_player_id
+	var local_state: Dictionary = player_health_states.get(local_player_id, {})
+	var local_health_before: float = float(local_state.get("health", 0.0))
+	if _previous_health.has(local_key):
+		local_health_before = float(_previous_health[local_key])
 	for player_id: Variant in player_health_states:
 		_show_change(
 			"player_%d" % int(player_id),
 			float(player_health_states[player_id].get("health", 0.0)),
 			player_views.get(player_id),
 		)
+	if local_player_id == 0 or local_state.is_empty():
+		return
+	if float(local_state.get("health", 0.0)) >= local_health_before:
+		return
+	react_to_player_damage(mob_states, local_player_id, local_position)
+
+
+## Turns the body of a defeated mob into a corpse.
+##
+## The body plays the clip of the death, it takes the color of a dead body,
+## and it stays in the world until the clip of the death is over. The player
+## sees the mob fall and lies on the ground.
+func _start_corpse(key: String, view: Node3D) -> void:
+	var mob_id: String = key.trim_prefix("mob_")
+	if mob_id.is_empty():
+		return
+	_dead_mobs[mob_id] = true
+	_corpse_timers[mob_id] = CORPSE_SECONDS
+	_stop_flash("mob_%s" % mob_id)
+	if view == null:
+		return
+	view.visible = true
+	_set_body_color(view, CORPSE_COLOR)
+	_set_flash(view, 0.0)
+	# The body falls to one side, so the corpse of a mob does not look like a
+	# copy of the body of another mob.
+	view.rotation.z = deg_to_rad(_corpse_lean(mob_id))
+
+
+## Brings the body of a mob back to life.
+##
+## The body of a mob that comes back takes its color again and shows itself,
+## so the mob that was defeated is standing in the world again.
+func _end_corpse(key: String, view: Node3D) -> void:
+	var mob_id: String = key.trim_prefix("mob_")
+	_dead_mobs.erase(mob_id)
+	_corpse_timers.erase(mob_id)
+	if view == null:
+		return
+	view.visible = true
+	var color: Color = _mob_body_colors.get(mob_id, Color(0.22, 0.58, 0.28))
+	_set_body_color(view, color)
+	_set_flash(view, 0.0)
+	view.rotation.z = 0.0
+
+
+## Returns the lean of the body of a defeated mob.
+##
+## The lean is counted from the name of the mob, so the same mob always falls
+## in the same way and the world looks the same in every run.
+func _corpse_lean(mob_id: String) -> float:
+	var seed_value: int = absi(mob_id.hash())
+	var ratio: float = float(seed_value % 1000) / 1000.0
+	return (ratio * 2.0 - 1.0) * CORPSE_LEAN_DEGREES
+
+
+## Sets the color of the body of a view.
+##
+## Every part of the body has its own material, so every part is told the
+## new color. The body of a defeated mob is dark as a whole, and not only
+## in one part of it.
+func _set_body_color(view: Node3D, color: Color) -> void:
+	var value: Vector3 = Vector3(color.r, color.g, color.b)
+	var material: Material = view.get_meta("character_material", null)
+	if material is ShaderMaterial:
+		(material as ShaderMaterial).set_shader_parameter("body_color", value)
+	for child: Node in _collect_descendants(view):
+		if not child is MeshInstance3D:
+			continue
+		var part_material: Material = (child as MeshInstance3D).material_override
+		if part_material is ShaderMaterial:
+			(part_material as ShaderMaterial).set_shader_parameter("body_color", value)
+
+## Stops the flash of a body.
+##
+## The tween of the flash of the last hit of a defeated mob is stopped, so
+## the body of the mob does not look white while it lies on the ground.
+func _stop_flash(key: String) -> void:
+	var tween: Tween = _flash_tweens.get(key, null)
+	_flash_tweens.erase(key)
+	if tween != null and tween.is_valid():
+		tween.kill()
+
+
+## Sets the flash of the body of a view.
+##
+## The flash is the light of a hit. The body of a defeated mob keeps the
+## light of the last hit otherwise, and it looks white on the screen.
+func _set_flash(view: Node3D, value: float) -> void:
+	var material: Material = view.get_meta("character_material", null)
+	if material is ShaderMaterial:
+		(material as ShaderMaterial).set_shader_parameter("flash", value)
+	for child: Node in _collect_descendants(view):
+		if not child is MeshInstance3D:
+			continue
+		var part_material: Material = (child as MeshInstance3D).material_override
+		if part_material is ShaderMaterial:
+			(part_material as ShaderMaterial).set_shader_parameter("flash", value)
+
+
+## Takes the bodies of the defeated mobs away when their clip is over.
+##
+## The body stays in the world for the time of the clip of the death, and the
+## world does not fill up with the bodies of the defeated mobs.
+func _advance_corpse_timers(delta: float) -> void:
+	for mob_id: String in _corpse_timers.keys():
+		var remaining: float = float(_corpse_timers[mob_id]) - delta
+		if remaining > 0.0:
+			_corpse_timers[mob_id] = remaining
+			continue
+		_corpse_timers.erase(mob_id)
+		var mob_view: Node3D = mob_views.get(mob_id)
+		if mob_view != null:
+			mob_view.visible = false
+
+
+## Shows the attack of the mob that hit the player.
+##
+## The server reports the health of the player and not the behavior of the
+## mobs, so the mob that hit the player is the one that stands inside of its
+## own reach of the player. The mob turns towards the player and plays the
+## clip of the attack, so the player sees who hit it.
+func react_to_player_damage(
+	mob_states: Dictionary,
+	local_player_id: int,
+	local_position: Vector3,
+) -> void:
+	var attacker_id: String = ""
+	var attacker_distance: float = INF
+	for mob_id: String in mob_states:
+		var state: Dictionary = mob_states[mob_id]
+		if float(state.get("health", 0.0)) <= 0.0:
+			continue
+		var definition: Dictionary = mob_definition(mob_id)
+		var attack_range: float = float(definition.get("attack_range", 1.5))
+		var distance: float = _horizontal_distance(
+			local_position,
+			state.get("position", Vector3.ZERO),
+		)
+		if distance > attack_range + ATTACK_REACTION_TOLERANCE:
+			continue
+		if distance < attacker_distance:
+			attacker_distance = distance
+			attacker_id = mob_id
+	if attacker_id.is_empty():
+		return
+	var animator: Variant = _character_animators.get("mob_%s" % attacker_id)
+	if animator != null:
+		animator.call("play_attack")
+	face_entity_towards("mob_%s" % attacker_id, local_position)
+
+
+## Turns a view towards a place and keeps it turned there.
+##
+## The view walks towards the pose of the last snapshot, so the facing of a
+## body that stands still is kept between two snapshots.
+func face_entity_towards(entity_key: String, point: Vector3) -> void:
+	var target: Dictionary = _target_poses.get(entity_key, {})
+	if target.is_empty():
+		return
+	var view: Node3D = target["view"]
+	if view == null or not is_instance_valid(view):
+		return
+	var offset: Vector3 = point - view.global_position
+	offset.y = 0.0
+	if offset.length_squared() <= FACING_MOVE_EPSILON_SQUARED:
+		return
+	target["yaw"] = atan2(offset.x, offset.z)
+	_target_poses[entity_key] = target
+
+
+## Returns the distance between two places along the ground.
+func _horizontal_distance(from: Vector3, to: Vector3) -> float:
+	return Vector2(from.x - to.x, from.z - to.z).length()
+
+## Collects a node and all the nodes under it.
+func _collect_descendants(node: Node) -> Array[Node]:
+	var result: Array[Node] = [node]
+	for child: Node in node.get_children():
+		result.append_array(_collect_descendants(child))
+	return result
 
 
 ## Shows the change of the health of an entity.
@@ -717,11 +1142,14 @@ func _show_change(key: String, health: float, view: Node3D) -> void:
 		return
 	var animator: Variant = _character_animators.get(key)
 	if previous <= 0.0:
-		if health > 0.0 and animator != null:
-			animator.call("reset_alive")
+		if health > 0.0:
+			if animator != null:
+				animator.call("reset_alive")
+			_end_corpse(key, view)
 		return
 	if health <= 0.0 and animator != null:
 		animator.call("play_death")
+		_start_corpse(key, view)
 	var difference: int = int(round(abs(health - previous)))
 	if difference <= 0:
 		return
@@ -734,12 +1162,19 @@ func _show_change(key: String, health: float, view: Node3D) -> void:
 	)
 	if kind != "damage":
 		return
-	if health > 0.0 and animator != null:
+	if health <= 0.0:
+		# The body of a defeated mob lies on the ground, and the light of the
+		# last hit would make it look white on the screen.
+		_set_flash(view, 0.0)
+		return
+	if animator != null:
 		animator.call("play_hit")
 	var material: Material = view.get_meta("character_material", null)
 	if material == null:
 		return
-	EntityVisualEffectsType.flash_damage(view, material)
+	var tween: Tween = EntityVisualEffectsType.flash_damage(view, material)
+	if tween != null:
+		_flash_tweens[key] = tween
 
 
 ## Marks the entity the player aims at.

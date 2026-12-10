@@ -13,6 +13,7 @@ const NpcSystemType: GDScript = preload("res://server/systems/npc_system.gd")
 const TradeSystemType: GDScript = preload("res://server/systems/trade_system.gd")
 const ZoneSnapshotBuilderType: GDScript = preload("res://server/systems/zone_snapshot_builder.gd")
 const CharacterStateSystemType: GDScript = preload("res://server/systems/character_state_system.gd")
+const MobBehaviorSystemType: GDScript = preload("res://server/systems/mob_behavior_system.gd")
 
 var zone_id: String
 var _movement_speed: float
@@ -72,14 +73,31 @@ func _init(
 		_npc_definitions,
 		ZoneContentType.build_npc_ids(_zone_definition),
 	)
-	for instance: Dictionary in ZoneContentType.build_mob_instances(
+	# The places of the mobs are collected first, so the route of the patrol
+	# of a mob can be built from every place of the kind of the mob.
+	var mob_instances: Array = ZoneContentType.build_mob_instances(
 		_zone_definition,
 		_mob_definitions,
-	):
+	)
+	var mob_positions_by_type: Dictionary = {}
+	for instance: Dictionary in mob_instances:
+		var type_id: String = str(instance["type_id"])
+		var type_positions: Array = mob_positions_by_type.get(type_id, [])
+		type_positions.append(instance["position"])
+		mob_positions_by_type[type_id] = type_positions
+	var instance_index_by_type: Dictionary = {}
+	for instance: Dictionary in mob_instances:
 		var instance_id: String = str(instance["instance_id"])
 		var type_id: String = str(instance["type_id"])
 		var definition: Dictionary = _mob_definitions[type_id]
 		var spawn_position: Vector3 = instance["position"]
+		var type_positions: Array = mob_positions_by_type[type_id]
+		var home_index: int = int(instance_index_by_type.get(type_id, 0))
+		instance_index_by_type[type_id] = home_index + 1
+		var patrol_route: Array = MobBehaviorSystemType.build_patrol_route(
+			type_positions,
+			home_index,
+		)
 		_mobs[instance_id] = {
 			"position": spawn_position,
 			"home_position": spawn_position,
@@ -87,6 +105,15 @@ func _init(
 			"respawn_remaining_seconds": 0.0,
 			"attack_remaining_seconds": 0.0,
 			"loot_spawned": false,
+			"behavior": MobBehaviorSystemType.BEHAVIOR_IDLE,
+			"patrol_route": patrol_route,
+			"patrol_radius": MobBehaviorSystemType.measure_route_radius(
+				patrol_route,
+				spawn_position,
+			),
+			"patrol_index": 0,
+			"patrol_rest_seconds": 0.0,
+			"target_peer_id": 0,
 		}
 		_mob_definitions_by_instance[instance_id] = definition
 		_mob_types_by_instance[instance_id] = type_id
@@ -586,58 +613,33 @@ func _advance_mob_respawns() -> void:
 			mob_state["health"] = float(definition["health"])
 			mob_state["position"] = mob_state["home_position"]
 			mob_state["attack_remaining_seconds"] = 0.0
+			mob_state["behavior"] = MobBehaviorSystemType.BEHAVIOR_IDLE
+			mob_state["patrol_index"] = 0
+			mob_state["patrol_rest_seconds"] = 0.0
+			mob_state["target_peer_id"] = 0
 
 
+## Moves the mobs of the zone and lets them hit the players.
+##
+## The behavior of a mob is decided by the behavior system, and the damage of
+## the attack is applied here, so the combat of the zone stays the only place
+## that changes the health of a player.
 func _advance_mob_ai() -> void:
 	for mob_id: String in _mobs:
 		var mob_state: Dictionary = _mobs[mob_id]
-		if float(mob_state["health"]) <= 0.0:
-			continue
 		var definition: Dictionary = _mob_definition(mob_id)
-		var mob_position: Vector3 = mob_state["position"]
-		var nearest_peer_id: int = 0
-		var nearest_distance_squared: float = INF
-		var aggro_range: float = float(definition["aggro_range"])
-		for peer_id: int in _players:
-			var player_state: Dictionary = _players[peer_id]
-			if float(player_state["health"]) <= 0.0:
-				continue
-			var offset: Vector3 = player_state["position"] - mob_position
-			offset.y = 0.0
-			var distance_squared: float = offset.length_squared()
-			if (
-				distance_squared <= aggro_range * aggro_range
-				and distance_squared < nearest_distance_squared
-			):
-				nearest_peer_id = peer_id
-				nearest_distance_squared = distance_squared
-		if nearest_peer_id == 0:
-			continue
-
-		var target_state: Dictionary = _players[nearest_peer_id]
-		var target_offset: Vector3 = target_state["position"] - mob_position
-		target_offset.y = 0.0
-		var distance_to_target: float = target_offset.length()
-		var attack_range: float = float(definition["attack_range"])
-		var attack_remaining: float = maxf(
-			0.0,
-			float(mob_state["attack_remaining_seconds"]) - _simulation_step_seconds,
+		var behavior: Dictionary = MobBehaviorSystemType.advance_mob(
+			mob_state,
+			definition,
+			_players,
+			_simulation_step_seconds,
 		)
-		if distance_to_target > attack_range:
-			var move_distance: float = minf(
-				distance_to_target - attack_range,
-				float(definition["move_speed"]) * _simulation_step_seconds,
-			)
-			if move_distance > 0.0 and distance_to_target > 0.0:
-				mob_position += target_offset / distance_to_target * move_distance
-				mob_state["position"] = mob_position
-			mob_state["attack_remaining_seconds"] = attack_remaining
+		if not bool(behavior.get("attacked", false)):
 			continue
-		if attack_remaining <= 0.0:
-			damage_player(nearest_peer_id, float(definition["attack"]))
-			attack_remaining = float(definition["attack_interval_seconds"])
-		mob_state["attack_remaining_seconds"] = attack_remaining
-
+		var target_peer_id: int = int(behavior.get("target_peer_id", 0))
+		if target_peer_id == 0:
+			continue
+		damage_player(target_peer_id, float(definition["attack"]))
 
 func _advance_player_respawns() -> void:
 	for peer_id: int in _players:

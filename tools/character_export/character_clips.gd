@@ -352,9 +352,12 @@ static func _build_quadruped_death(bones: Dictionary) -> Animation:
 	var animation: Animation = Animation.new()
 	animation.length = 1.2
 	animation.loop_mode = Animation.LOOP_NONE
+	# The beast falls on its side, so the legs and the belly show on the
+	# ground. The body of a dead beast is told apart from the body of a living
+	# one and from the body of another kind of mob.
 	_add_rotation(animation, bones, "root", [
-		[0.0, 0.0], [0.5, -15.0], [1.2, -80.0],
-	], Vector3.RIGHT)
+		[0.0, 0.0], [0.5, -22.0], [1.2, -78.0],
+	], Vector3(0.0, 0.0, 1.0))
 	_add_position(animation, bones, "body", [
 		[0.0, 0.0], [1.2, -0.12],
 	])
@@ -431,9 +434,15 @@ static func _build_blob_death(bones: Dictionary) -> Animation:
 	_add_position(animation, bones, "body", [
 		[0.0, 0.0], [0.6, -0.1], [1.2, -0.18],
 	])
+	# The blob tips over on its side and spreads out on the ground, so the
+	# body of a dead blob is a flat lump and not the round body of a living
+	# one.
 	_add_rotation(animation, bones, "body", [
-		[0.0, 0.0], [1.2, -25.0],
-	], Vector3.RIGHT)
+		[0.0, 0.0], [0.6, -20.0], [1.2, -42.0],
+	], Vector3(0.0, 0.0, 1.0))
+	_add_scale(animation, bones, "body", [
+		[0.0, 1.0, 1.0, 1.0], [0.6, 1.1, 0.82, 1.05], [1.2, 1.25, 0.6, 1.15],
+	])
 	return animation
 
 
@@ -460,6 +469,30 @@ static func _add_rotation(
 			float(key[0]),
 			Quaternion(axis, deg_to_rad(float(key[1]))),
 		)
+
+
+## Adds a track that changes the size of one bone.
+##
+## The keys are the moment of the change and the size of the bone. The three
+## numbers of a key are the size along the three axes of the bone. A bone that
+## the model does not have is left out, so the same code makes the clips of
+## every model.
+static func _add_scale(
+	animation: Animation,
+	bones: Dictionary,
+	bone_key: String,
+	keys: Array,
+) -> void:
+	var bone_name: String = str(bones.get(bone_key, ""))
+	if bone_name.is_empty():
+		return
+	var track: int = animation.add_track(Animation.TYPE_SCALE_3D)
+	animation.track_set_path(track, NodePath("%s:%s" % [SKELETON_NAME, bone_name]))
+	for key: Array in keys:
+		var value: Vector3 = Vector3.ONE
+		if key.size() >= 4:
+			value = Vector3(float(key[1]), float(key[2]), float(key[3]))
+		animation.track_insert_key(track, float(key[0]), value)
 
 
 ## Adds a track that moves one bone.

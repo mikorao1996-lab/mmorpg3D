@@ -8,6 +8,7 @@
 [ext_resource type="Script" path="res://client/scripts/chat_panel.gd" id="5"]
 [ext_resource type="Script" path="res://client/scripts/hud_controller.gd" id="6"]
 [ext_resource type="Script" path="res://client/scripts/zone_panel.gd" id="8"]
+[ext_resource type="Script" path="res://client/scripts/quest_log_panel.gd" id="9"]
 
 [node name="ClientMain" type="Node3D"]
 script = ExtResource("1")
@@ -18,17 +19,10 @@ script = ExtResource("7")
 [node name="StatusCanvas" type="CanvasLayer" parent="."]
 
 [node name="StatusPanel" type="PanelContainer" parent="StatusCanvas"]
-anchors_preset = 7
-anchor_left = 0.5
-anchor_top = 1.0
-anchor_right = 0.5
-anchor_bottom = 1.0
-offset_left = -300.0
-offset_top = -150.0
-offset_right = 300.0
-offset_bottom = -114.0
-grow_horizontal = 2
-grow_vertical = 0
+offset_left = 600.0
+offset_top = 66.0
+offset_right = 1160.0
+offset_bottom = 102.0
 mouse_filter = 2
 
 [node name="StatusLabel" type="Label" parent="StatusCanvas/StatusPanel"]
@@ -78,7 +72,7 @@ anchors_preset = 1
 anchor_left = 1.0
 anchor_right = 1.0
 offset_left = -324.0
-offset_top = 268.0
+offset_top = 308.0
 offset_right = -24.0
 offset_bottom = -100.0
 grow_horizontal = 0
@@ -93,10 +87,18 @@ anchor_right = 1.0
 offset_left = -324.0
 offset_top = 76.0
 offset_right = -24.0
-offset_bottom = 256.0
+offset_bottom = 300.0
 grow_horizontal = 0
 mouse_filter = 2
 script = ExtResource("3")
+
+[node name="QuestLogPanel" type="PanelContainer" parent="QuestCanvas"]
+offset_left = 24.0
+offset_top = 140.0
+offset_right = 460.0
+offset_bottom = 296.0
+mouse_filter = 2
+script = ExtResource("9")
 
 [node name="NpcDialogPanel" type="PanelContainer" parent="QuestCanvas"]
 anchors_preset = 7
@@ -105,9 +107,9 @@ anchor_top = 1.0
 anchor_right = 0.5
 anchor_bottom = 1.0
 offset_left = -260.0
-offset_top = -320.0
+offset_top = -430.0
 offset_right = 260.0
-offset_bottom = -20.0
+offset_bottom = -140.0
 grow_horizontal = 2
 grow_vertical = 0
 script = ExtResource("4")
@@ -115,12 +117,10 @@ script = ExtResource("4")
 [node name="ZoneCanvas" type="CanvasLayer" parent="."]
 
 [node name="ZonePanel" type="PanelContainer" parent="ZoneCanvas"]
-anchor_bottom = 1.0
 offset_left = 24.0
-offset_top = 76.0
+offset_top = 304.0
 offset_right = 300.0
-offset_bottom = 220.0
-grow_vertical = 2
+offset_bottom = 452.0
 visible = false
 script = ExtResource("8")
 
@@ -129,7 +129,7 @@ script = ExtResource("8")
 [node name="ChatPanel" type="PanelContainer" parent="ChatCanvas"]
 anchor_bottom = 1.0
 offset_left = 24.0
-offset_top = 300.0
+offset_top = 304.0
 offset_right = 460.0
 offset_bottom = -120.0
 grow_vertical = 2

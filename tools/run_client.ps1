@@ -27,6 +27,12 @@ Starts the client without a window. The client then runs the same code as the
 windowed client, but nothing is drawn, so the check works on a machine
 without a graphics adapter.
 
+.PARAMETER ScriptedDemo
+Starts the client in the scripted demo. The demo plays the game on its own:
+it walks to the quest giver, takes a quest, defeats the mobs of the quest,
+and hands the quest in. The run of the demo shows the mobs and the quests
+without a player at the keys.
+
 .PARAMETER LogPath
 The file of the log of the client. The default is client.log next to the
 project.
@@ -39,6 +45,7 @@ param(
     [int]$Port = 7788,
     [string]$GodotPath = "",
     [switch]$Headless,
+    [switch]$ScriptedDemo,
     [string]$LogPath = ""
 )
 
@@ -101,6 +108,11 @@ if ($Headless) {
     # The headless client runs the same scene without a window, so the check
     # works on a machine without a graphics adapter.
     $godotArguments = @("--headless", "--path", $projectPath)
+}
+if ($ScriptedDemo) {
+    # The arguments of the project go after the separator, so the demo reads
+    # them from the user arguments of Godot.
+    $godotArguments += @("--", "--scripted-demo")
 }
 
 # Godot writes its warnings to the standard error, and PowerShell turns the

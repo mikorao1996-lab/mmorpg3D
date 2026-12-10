@@ -190,10 +190,11 @@ static func spawn_floating_combat_text(
 ## Flashes the material of an entity that was hit.
 ##
 ## The flash is short: the color returns to the color of the entity, so the
-## next hit starts from the same place.
-static func flash_damage(node: Node, material: Material) -> void:
+## next hit starts from the same place. The tween of the flash is returned,
+## so the flash of a body that dies can be stopped.
+static func flash_damage(node: Node, material: Material) -> Tween:
 	if node == null or material == null or not node.is_inside_tree():
-		return
+		return null
 	var tween: Tween = node.create_tween()
 	if material is ShaderMaterial:
 		var shader_material: ShaderMaterial = material
@@ -238,3 +239,4 @@ static func flash_damage(node: Node, material: Material) -> void:
 			0.0,
 			FLASH_DURATION_SECONDS * 0.65,
 		)
+	return tween

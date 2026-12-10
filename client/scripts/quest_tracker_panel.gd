@@ -10,6 +10,7 @@ var _title_label: Label = null
 var _quest_rows: VBoxContainer = null
 var _item_definitions: Dictionary = {}
 var _mob_definitions: Dictionary = {}
+var _quest_definitions: Dictionary = {}
 var _render_signature: String = ""
 
 
@@ -21,9 +22,11 @@ func _ready() -> void:
 func setup(
 	item_definitions: Dictionary,
 	mob_definitions: Dictionary,
+	quest_definitions: Dictionary = {},
 ) -> void:
 	_item_definitions = item_definitions
 	_mob_definitions = mob_definitions
+	_quest_definitions = quest_definitions
 	_render_signature = ""
 
 
@@ -40,9 +43,10 @@ func update_view(quests: Array) -> void:
 func _ensure_layout() -> void:
 	if _quest_rows != null:
 		return
-	# The tracker floats over the world without a frame of its own, so it never
-	# hides the play area.
-	add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	# The tracker stands in a place of its own, so it has a frame of its own:
+	# the text of the quests stays readable over the world.
+	add_theme_stylebox_override("panel", _build_backdrop())
+	clip_contents = true
 	var root: VBoxContainer = VBoxContainer.new()
 	root.name = "TrackerRoot"
 	root.add_theme_constant_override("separation", 2)
@@ -88,10 +92,70 @@ func _render_quests(quests: Array) -> void:
 			int(entry[3]),
 			tr("quest_status_" + status),
 		]
+		var reward_text: String = _build_reward_text(str(entry[0]))
+		if not reward_text.is_empty():
+			row.text += "\n%s" % reward_text
+		# The text of a quest stays inside the panel, so it does not run over
+		# the window of the items next to it.
+		row.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.custom_minimum_size = Vector2(0.0, 0.0)
+		row.add_theme_color_override("font_color", _status_color(status))
 		row.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.85))
 		row.add_theme_constant_override("shadow_offset_x", 1)
 		row.add_theme_constant_override("shadow_offset_y", 1)
 		_quest_rows.add_child(row)
+
+
+## Builds the background of the tracker.
+##
+## The background is dark and see-through, so the tracker keeps its own place
+## over the world and the world is still seen through it.
+func _build_backdrop() -> StyleBoxFlat:
+	var backdrop: StyleBoxFlat = StyleBoxFlat.new()
+	backdrop.bg_color = Color(0.05, 0.06, 0.09, 0.68)
+	backdrop.border_color = Color(0.85, 0.72, 0.38, 0.55)
+	backdrop.set_border_width_all(1)
+	backdrop.set_corner_radius_all(6)
+	backdrop.content_margin_left = 10.0
+	backdrop.content_margin_right = 10.0
+	backdrop.content_margin_top = 8.0
+	backdrop.content_margin_bottom = 8.0
+	return backdrop
+
+
+## Builds the line of the reward of a quest.
+##
+## The reward comes from the registry of the quests, so the tracker shows what
+## the player gets without asking the server for it.
+func _build_reward_text(quest_id: String) -> String:
+	var definition: Dictionary = _quest_definitions.get(quest_id, {})
+	if definition.is_empty():
+		return ""
+	var reward_names: PackedStringArray = []
+	for item_id: String in definition.get("reward_item_ids", []):
+		var item_definition: Dictionary = _item_definitions.get(item_id, {})
+		reward_names.append(tr(str(item_definition.get("name_key", item_id))))
+	return tr("quest_reward_line") % [
+		int(definition.get("reward_experience", 0)),
+		int(definition.get("reward_gold", 0)),
+		", ".join(reward_names),
+	]
+
+
+## Returns the color of a quest in the tracker.
+##
+## A quest that is ready to be handed in stands out, so the player sees it
+## without reading the whole list.
+func _status_color(status: String) -> Color:
+	match status:
+		"completed":
+			return Color(1.0, 0.82, 0.35)
+		"turned_in":
+			return Color(0.55, 0.85, 0.5)
+		"active":
+			return Color(0.92, 0.94, 1.0)
+	return Color(0.8, 0.84, 0.9)
 
 
 func _build_objective_text(objective_type: String, objective_target: String) -> String:
