@@ -589,6 +589,87 @@ PBKDF2 inside the GDExtension next to the PostgreSQL driver would turn the
 115 core-seconds into a fraction of a second. The pause between the starts
 of the bots stays the way to fill 50 clients without the burst.
 
+## The release build of the server
+
+The server of the project runs from the source with
+`tools/run_server.ps1`. The release build is a separate executable that
+runs without the editor:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_server.ps1
+```
+
+The script builds the native driver of PostgreSQL for the release template,
+exports the project with the preset `Headless Server`, and writes the file
+`override.cfg` next to the executable. The file names the scene of the server,
+so the exported server starts the server and not the client.
+
+The build lands in `build/server`, and the server runs from there:
+
+```powershell
+cd build\server
+.\mmorpg3d-server.exe --headless
+```
+
+The server and the client are two processes in two directories: the server
+runs from `build/server`, and the client runs from the project with
+`tools/run_client.ps1`. The client reaches the server over ENet, so the
+port of the server is the port of the client:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/run_client.ps1 -Address 127.0.0.1 -Port 7788
+```
+
+The exported server needs the same environment as the server of the source:
+the keys of the database and the port of the listener. The file
+`.env.local` next to the project holds the keys of the database, and the
+server reads it into the environment before it starts:
+
+```powershell
+$env:MMORPG3D_SERVER_PORT = "7788"
+$env:MMORPG3D_DB_MODE = "postgres"
+.\build\server\mmorpg3d-server.exe --headless
+```
+
+Without the native driver the exported server keeps the characters in the
+memory, and it says so in the log of the start.
+
+### The check of the persistence of a character
+
+The scenario `tests/integration/postgres_persistence_probe.gd` is the check
+of a deployment: it uses the production `ClientNet`, so it speaks the
+protocol of version 11 to the server exactly like the windowed client does.
+The scenario has two phases, and the phase comes from the command line:
+
+- the phase `register` starts without an identity, so the server creates a
+  character and writes the account of the character to the database;
+- the phase `login` reads the stored identity, so the server has to find the
+  same character in the database and to check the password of the account.
+
+```powershell
+godot --headless --path D:\Dev\mmorpg3D --script res://tests/integration/postgres_persistence_probe.gd -- --server-address=127.0.0.1 --server-port=7788 --phase=register --identity=user://postgres_persistence_probe.json
+godot --headless --path D:\Dev\mmorpg3D --script res://tests/integration/postgres_persistence_probe.gd -- --server-address=127.0.0.1 --server-port=7788 --phase=login --identity=user://postgres_persistence_probe.json
+```
+
+The run ends with `PROBE_OK` and the code `0` when the handshake worked, and
+with `PROBE_FAILED` and the code `1` otherwise. The line of the result holds
+the identifier of the character, the gold, the level, and the time of the
+login in milliseconds.
+
+### The measurements of PostgreSQL and of the memory
+
+The script `tools/bench_postgres.ps1` runs the same measurement twice: once
+with the mode `postgres` and once with the mode `memory`. The script measures
+the login of a character in a new process, and it runs the load test of the
+project with the bots of the production client net layer:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/bench_postgres.ps1
+```
+
+The summary of the run goes into `logs/benchmarks/<date and time>`, and the
+file `benchmarks.json` holds the numbers of both modes.
+
 ## PostgreSQL driver spike
 
 The native extension in `native/postgres` is a synchronous `libpq` adapter.
@@ -609,7 +690,7 @@ PostgreSQL development files. From an x64 Native Tools Command Prompt for
 Visual Studio:
 
 ```cmd
-set POSTGRESQL_PATH=C:\Program Files\PostgreSQL\19
+set POSTGRESQL_PATH=C:\Program Files\PostgreSQL\18
 python -m SCons -C native/postgres platform=windows target=template_debug arch=x86_64
 ```
 
@@ -619,11 +700,27 @@ Linux builds require a C++ toolchain, SCons, `pkg-config`, and `libpq-dev`:
 python3 -m SCons -C native/postgres platform=linux target=template_debug arch=x86_64
 ```
 
-The PostgreSQL spike test uses a local database at `127.0.0.1:55432`; run it
-against a temporary local cluster rather than changing the authentication of a
-shared PostgreSQL service. The character repository test applies migrations
-and writes a fixture, so run both tests only against a disposable test cluster:
+The PostgreSQL tests use the local cluster of the machine: PostgreSQL 18.1 in
+`C:\Program Files\PostgreSQL\18`, the service `postgresql-X64-18` on the port
+`5432`, and the database `mmorpg3d`. The role `mmorpg3d_app` owns the
+database, and the server connects with the keys of the file `.env.local` next
+to the project:
 
+```powershell
+$env:MMORPG3D_DB_HOST = "127.0.0.1"
+$env:MMORPG3D_DB_PORT = "5432"
+$env:MMORPG3D_DB_NAME = "mmorpg3d"
+$env:MMORPG3D_DB_USER = "mmorpg3d_app"
+$env:MMORPG3D_DB_PASSWORD = "<the password of the role>"
+```
+
+The file `.env.local` holds the same keys, and `tools/run_server.ps1` reads
+the file into the environment of the server, so the mode `postgres` finds
+the database without a manual setup. The file is outside git, so the
+password of the machine never reaches the history.
+
+The character repository test applies migrations and writes a fixture, so it
+writes into the database of the machine:
 ```powershell
 $env:PATH = "$env:POSTGRESQL_PATH\bin;$env:PATH"
 & 'D:\Dev\Godot_v4.7.2-stable_win64.exe' --headless --path . --script tests/integration/postgres_driver_spike.gd
@@ -641,10 +738,11 @@ the character repository, so the SQL can be checked against a live PostgreSQL
 with `psql -f` even when the GDExtension cannot be loaded:
 
 ```sh
-psql -h 127.0.0.1 -p 55432 -U postgres -d mmorpg3d \
+psql -h 127.0.0.1 -p 5432 -U mmorpg3d_app -d mmorpg3d \
   -v ON_ERROR_STOP=1 \
   -f server/db/migrations/0001_create_characters.sql \
   -f server/db/migrations/0002_character_progress.sql \
+  -f server/db/migrations/0003_accounts.sql \
   -f tests/integration/sql/repository_statements.sql
 ```
 
