@@ -411,6 +411,13 @@ func set_player_color(peer_id: int, color: Color) -> void:
 		material.set_shader_parameter("body_color", Vector3(color.r, color.g, color.b))
 
 
+## Plays the clip of the state of every character of the world.
+##
+## The state of a character comes from how fast it moves: a character that
+## stands still rests, a character that moves slowly walks, and a character
+## that moves fast runs. The models carry a skeleton, so the clips move the
+## bones of the body and the character steps over the ground instead of
+## sliding over it.
 func update_character_animations(delta: float) -> void:
 	if delta <= 0.0 or not is_finite(delta):
 		return
@@ -446,13 +453,16 @@ func update_character_animations(delta: float) -> void:
 		_animation_positions[mob_key] = mob_view.global_position
 
 
+## Plays the clip of the state of a player.
+##
+## The state is the state of the character: the rest, the walk, the run, or
+## the attack. The animator holds the clip of every state of the model and
+## picks the one that belongs to the state.
 func play_player_animation(peer_id: int, state: String) -> void:
 	var animator: Variant = _character_animators.get("player_%d" % peer_id)
 	if animator == null:
 		return
-	match state:
-		"attack":
-			animator.call("play_attack")
+	animator.call("set_state", state)
 
 
 ## Remembers the name of a player.
