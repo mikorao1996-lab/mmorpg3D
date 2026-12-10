@@ -142,10 +142,11 @@ func _process(delta: float) -> void:
 						% str(_turn_in_result.get("reason", "")),
 					)
 					return
-				if _gold_of(_state_a) <= _gold_before_quest:
-					_finish_with_error("The hand-in did not award the gold")
-					return
-				step = 5
+				# The reward of the quest is in the next snapshot of the zone,
+				# so the scenario waits for it instead of reading the snapshot
+				# that was sent before the hand-in.
+				if _gold_of(_state_a) > _gold_before_quest:
+					step = 5
 		5:
 			# The client walks to a slime of the hub and defeats it.
 			var slime_id: String = _find_live_mob(_state_a, SLIME_TYPE_ID)

@@ -1,7 +1,7 @@
 class_name ProtocolConstants
 extends RefCounted
 
-const PROTOCOL_VERSION: int = 10
+const PROTOCOL_VERSION: int = 11
 const SNAPSHOT_CHANNEL: int = 0
 const EVENT_CHANNEL: int = 1
 const ENET_USER_CHANNEL_OFFSET: int = 1
@@ -11,6 +11,21 @@ const ENET_USER_CHANNEL_OFFSET: int = 1
 ## grows with the play session: the limit has to leave room for a busy zone
 ## instead of dropping the whole snapshot of the player.
 const MAX_PACKET_SIZE_BYTES: int = 65536
+## The largest packet of the protected channel of version 11.
+##
+## The protected channel wraps the payload of a packet into the nonce,
+## the initialization vector, the cipher text, and the message
+## authentication code, so it keeps the limit of a plain packet.
+const MAX_SECURE_PACKET_SIZE_BYTES: int = 65536
+## The sizes of the parts of a protected packet.
+const SECURE_NONCE_SIZE_BYTES: int = 16
+const SECURE_IV_SIZE_BYTES: int = 16
+const SECURE_MAC_SIZE_BYTES: int = 32
+## The number of the sequence numbers the server keeps for the replay
+## window of the protected channel.
+const SECURE_REPLAY_WINDOW: int = 64
+## The longest password the server accepts in the handshake.
+const MAX_PASSWORD_LENGTH: int = 128
 const PACKET_FLAG_RELIABLE: int = 1
 const PACKET_FLAG_UNRELIABLE: int = 0
 const HANDSHAKE_TIMEOUT_SECONDS: float = 10.0
@@ -49,6 +64,10 @@ const OPCODE_CHAT_SAY_REQUEST: int = 23
 const OPCODE_CHAT_MESSAGE: int = 24
 const OPCODE_PARTY_REQUEST: int = 25
 const OPCODE_PARTY_RESULT: int = 26
+const OPCODE_KEY_EXCHANGE: int = 27
+const OPCODE_KEY_EXCHANGE_RESULT: int = 28
+const OPCODE_PASSWORD_CHANGE: int = 29
+const OPCODE_PASSWORD_CHANGE_RESULT: int = 30
 
 
 static func to_transport_channel(protocol_channel: int) -> int:

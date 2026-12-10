@@ -37,6 +37,12 @@ const CharacterMeshBuilderTest: GDScript = preload(
 const CharacterAnimatorTest: GDScript = preload(
 	"res://tests/unit/character_animator_test.gd"
 )
+const SecureChannelTest: GDScript = preload(
+	"res://tests/unit/secure_channel_test.gd"
+)
+const PasswordHashTest: GDScript = preload(
+	"res://tests/unit/password_hash_test.gd"
+)
 
 
 func _initialize() -> void:
@@ -137,6 +143,12 @@ func _initialize() -> void:
 		quit(1)
 		return
 	if not CharacterAnimatorTest.new(root).run():
+		quit(1)
+		return
+	if not SecureChannelTest.new().run():
+		quit(1)
+		return
+	if not PasswordHashTest.new().run():
 		quit(1)
 		return
 	print("UNIT_TESTS_OK")

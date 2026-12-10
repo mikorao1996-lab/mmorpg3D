@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "server_public_key": "88a8385f086a48e6a0a35b6c825197d9382d20414414e94eed1c6898d0573c65",
+  "server_public_key_fingerprint_sha256": "22aa802f076d9f1c02badd7f7c3c9993316187b9570ea23f9c5a77e831d9dc38",
+  "note": "The long term public key of the server and the fingerprint of that key. The client pins the fingerprint and refuses a server that sends another key. The private key of the development server lives in server/net/server_key_provider.gd; a production server reads it from MMORPG3D_SERVER_X25519_PRIVATE_KEY and writes the fingerprint of its own key here."
+}

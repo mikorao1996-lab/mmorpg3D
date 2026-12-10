@@ -2,10 +2,14 @@
 
 ## Bootstrap protocol constants
 
-- Protocol version: `10`
+- Protocol version: `11`
 - Snapshot channel: `0`, unreliable.
 - Event channel: `1`, reliable.
 - Maximum packet size: `65536` bytes.
+- Maximum packet size of the protected channel: `65536` bytes.
+- Parts of a protected packet: nonce `16`, iv `16`, mac `32` bytes.
+- Replay window of the protected channel: `64` sequence numbers.
+- Maximum length of a password: `128` characters.
 - Default server port: `7788`.
 - Maximum requests: `20` per peer in a one-second rate window.
 - Unauthenticated handshake timeout: `10` seconds.
@@ -57,6 +61,10 @@ Opcodes:
 - `24`: `CHAT_MESSAGE`
 - `25`: `PARTY_REQUEST`
 - `26`: `PARTY_RESULT`
+- `27`: `KEY_EXCHANGE`
+- `28`: `KEY_EXCHANGE_RESULT`
+- `29`: `PASSWORD_CHANGE`
+- `30`: `PASSWORD_CHANGE_RESULT`
 
 Channel `0` is for unreliable snapshots. Channel `1` is reliable events.
 
@@ -238,15 +246,15 @@ and the position when the handshake succeeds, and it stores them again on a
 regular interval and when the client leaves. The client never sends progress,
 so a modified client cannot grant itself anything.
 
-The secret is a bearer token and the transport is still plain ENet, so the
-secret travels in clear text and can be read by anyone on the wire. A
-credential login with a protected transport is a separate step; until it
-exists, the identity protects a character against another client, and not
-against an attacker in the middle of the connection.
+The secret is a bearer token of the session. Since protocol version 11 the
+transport is protected, so the secret and the password of the character
+travel inside the protected channel and cannot be read on the wire. The
+identity protects a character against another client, and the channel
+protects it against an attacker in the middle of the connection.
 
 ## Chat and parties
 
-The handshake of protocol version 10 carries an optional `name` next to the
+The handshake of protocol version 11 carries an optional `name` next to the
 `protocol` version. The name is only used for the chat and for the member list
 of a party; the game itself never depends on it. A client without a name is
 shown as `Player <peer id>`. A character that already exists keeps the name it
@@ -289,47 +297,60 @@ the invitation can be shown with an answer button. The rejection reasons are
 `party_full`, `already_in_party`, `no_invite`, `different_zone`,
 `not_in_party`, and `unknown_party`.
 
-## Secure channel (planned for v11)
+## Secure channel (v11)
 
-`character_token` and any future credentials must not travel in cleartext over
-ENet. The planned protocol version `11` introduces an application-layer
-secure channel over the existing ENet transport. This section describes the
-wire contract; the on-disk `PROTOCOL_VERSION` stays `10` until the matching
-code lands.
+`character_token` and the password of a character must not travel in clear
+text over ENet. Protocol version `11` adds an application-layer protected
+channel over the existing ENet transport. Every packet of a session travels
+inside that channel, and the server refuses a session that did not open it.
 
-### New opcodes (planned v11)
+### New opcodes
 
 - `27`: `KEY_EXCHANGE` — client → server, sent unencrypted.
 - `28`: `KEY_EXCHANGE_RESULT` — server → client, sent unencrypted.
-- `29`: `PASSWORD_CHANGE` — client → server, sent under the secure channel.
-- `30`: `PASSWORD_CHANGE_RESULT` — server → client, sent under the secure channel.
+- `29`: `PASSWORD_CHANGE` — client → server, sent under the protected channel.
+- `30`: `PASSWORD_CHANGE_RESULT` — server → client, sent under the protected channel.
 
 ### Channel establishment
 
 ```
-C → S  KEY_EXCHANGE           { client_ephemeral_pub: 32 bytes (X25519) }
-S → C  KEY_EXCHANGE_RESULT    { server_ephemeral_pub:        32 bytes,
-                                server_static_pub_fingerprint: 32 bytes,
+C → S  KEY_EXCHANGE           { client_public_key: 32 bytes (X25519) }
+S → C  KEY_EXCHANGE_RESULT    { server_ephemeral_public_key: 32 bytes,
+                                server_static_public_key:    32 bytes,
+                                server_static_fingerprint:   32 bytes,
                                 server_challenge:            32 bytes }
 ```
 
-Both sides compute:
+Both sides compute two shared secrets and mix them:
 
 ```
-shared_secret = X25519(client_eph_pub, server_eph_pub)
+dh_ephemeral = X25519(client_private, server_ephemeral_public)
+dh_static    = X25519(client_private, server_static_public)   # client side
+dh_static    = X25519(server_static_private, client_public)   # server side
+
 enc_key || mac_key = HKDF-SHA256(
-    ikm  = shared_secret,
+    ikm  = dh_ephemeral || dh_static,
     salt = server_challenge,
     info = "mmorpg3d v11 channel",
     L    = 64 bytes
 )
 ```
 
-The client compares `server_static_pub_fingerprint` against the pin baked into
-`resources/data/server_identity.json` (SHA-256 of the server's long-term
-public key). A mismatch replies with `HELLO_REJECTED { reason:
-"server_identity_mismatch" }` and abandons the session before any payload is
-sent.
+The ephemeral exchange gives forward secrecy: a long-term key that is
+compromised later does not open the sessions of the past. The static exchange
+binds the channel to the identity of the server: the client computes it with
+the pinned public key, so an attacker in the middle cannot derive the keys of
+the channel even when it replaces the ephemeral key of the server with its
+own.
+
+The client compares the fingerprint of the long-term key of the server with
+the pin in `resources/data/server_identity.json` (the SHA-256 digest of the
+public key). A mismatch ends the session with
+`hello_rejected("server_identity_mismatch")` before any payload is sent, and
+the server logs the mismatch for the audit.
+
+The answer of the key exchange travels in clear text, because the client needs
+it to derive the keys. It holds no secret of the channel itself.
 
 ### Per-packet wrapping (Encrypt-then-MAC)
 
@@ -344,65 +365,81 @@ Where:
 - `nonce` — 16 random bytes per outgoing packet.
 - `iv`    — 16 random bytes, AES-CBC initialization vector.
 - `ct`    — `AES-256-CBC(plain_envelope, iv, enc_key)` (PKCS#7 padding, length multiple of 16).
-- `mac`   — `HMAC-SHA256(mac_key, nonce || iv || ct || seq || opcode)`, 32 bytes.
+- `mac`   — `HMAC-SHA256(mac_key, nonce || iv || ct)`, 32 bytes.
 
 `plain_envelope` is the same `{protocol: 11, opcode, sequence, payload}`
-dictionary that today's `PacketCodec` builds; the codec simply gains a
-`wrap_secure`/`unwrap_secure` mode alongside the existing `encode`/`decode`.
+dictionary that `PacketCodec` builds; the codec gains `build_envelope`,
+`serialize_envelope`, and `decode_envelope` next to the existing `encode`
+and `decode`.
+
+The sequence and the opcode of a packet live inside the cipher text, so the
+message authentication code of the packet covers them as well: they cannot be
+changed without breaking the code. The code is checked before the cipher text
+is read, so a changed packet is never decrypted (Encrypt-then-MAC, no padding
+oracle). The design note of the plan asked for the code over
+`nonce || iv || ct || seq || opcode`; the receiver cannot know the sequence
+and the opcode before it reads the cipher text, so covering them there would
+force the decryption before the check and open a padding oracle. The
+implemented code covers the cipher text, and the sequence and the opcode are
+inside it.
 
 ### Anti-replay
 
 The server keeps a sliding window of the last 64 `sequence` values per
-authenticated session. Any packet with `seq ≤ last_seen - 64` is rejected
-without further processing. The `sequence` counter is already part of the
-envelope; the secure-channel wrapper only needs to increment and check it.
+session. A packet with a sequence number that was already used, or one that
+is more than 64 numbers behind the last one, is rejected without being read.
+The `sequence` counter is part of the envelope, so the protected wrapper
+only has to keep the window.
 
-### HELLO under the secure channel
+### HELLO under the protected channel
 
-`HELLO` moves onto the secure channel. In addition to the existing fields
-(`protocol`, `name`, `character_id`, `character_token`), v11 adds an optional
-`password`:
+`HELLO` moves onto the protected channel. In addition to the existing fields
+(`protocol`, `name`, `character_id`, `character_token`), v11 adds an
+optional `password`:
 
 | Account state | `password` in HELLO | Server response |
 |---|---|---|
-| No row in `accounts` | `password` (string) | `HELLO_ACCEPTED`; server hashes and stores |
-| `accounts` row present | `password` (string) | server verifies; mismatch → `HELLO_REJECTED { reason: "password_mismatch" }` |
-| Existing record with `password_set = false` (legacy migration) | _omitted_ | `HELLO_ACCEPTED { password_setup_required: true }`; client resends HELLO with `password` |
+| No row in `accounts` | `password` (string) | `HELLO_ACCEPTED`; the server hashes and stores it |
+| `accounts` row present | `password` (string) | the server verifies it; a mismatch → `HELLO_REJECTED { reason: "password_mismatch" }` |
+| `accounts` row present and revoked | `password` (string) | `HELLO_REJECTED { reason: "account_revoked" }` |
+| Row present, no password sent | _omitted_ | `HELLO_REJECTED { reason: "password_required" }` |
 
-The password travels as plaintext inside the already-encrypted channel. The
-server stores only the Argon2id or PBKDF2-SHA256 hash; the plaintext leaves
-the client exactly once per HELLO and never leaves the server.
+The password travels as clear text inside the already protected channel. The
+server stores only the hash of it, the salt, and the algorithm, so the
+database never holds the password itself.
+
+A client without a password makes one before its first handshake, so every
+character owns a password. A character that was created before the accounts
+existed has no row in `accounts`, and the server accepts it with
+`HELLO_ACCEPTED { password_setup_required: true }`; the client then sends the
+handshake again with the password.
 
 ### Credential lifecycle
 
-- `character_token` becomes a **session token**: the server issues a new one
-  on every successful HELLO and invalidates the previous one. The client
-  overwrites `user://character_identity.json` on rotation.
-- Two concurrent sessions for the same character remain rejected with the
-  existing `character_in_use` reason.
+- `character_token` is a **session token**: the server issues a new one on
+  every accepted handshake and invalidates the previous one. The client
+  overwrites `user://character_identity.json` on the rotation.
+- Two concurrent sessions for the same character stay rejected with the
+  existing `character_in_use` reason. A client that authenticates a second
+  time with the same identity owns the session already, so its second
+  handshake is not a conflict.
 - `OPCODE_PASSWORD_CHANGE { old_password, new_password }` runs under the
-  secure channel; the server verifies the old password before storing the
+  protected channel; the server verifies the old password before it stores the
   new one. `PASSWORD_CHANGE_RESULT { accepted, reason }` reports the outcome
   without side effects on a failed verification.
-- Manual revocation: `accounts.revoked_at = NOW()`; the next HELLO responds
-  with `account_revoked`, and the client erases its identity. The progress
-  in `characters` survives.
+- Manual revocation: `accounts.revoked_at = NOW()`; the next handshake is
+  refused with `account_revoked`, and the client erases its identity. The
+  progress in `characters` survives.
 
-### Server long-term key
+### The trust boundary
 
-- The private key is loaded from the environment variable
-  `MMORPG3D_SERVER_X25519_PRIVATE_KEY` (32 bytes, hex). On first start without
-  the variable, the server generates a keypair, prints the export command,
-  and continues with the in-memory key until the operator persists it.
-- The client ships with `resources/data/server_identity.json` containing
-  `"server_public_key_fingerprint_sha256"`; the value is the hex SHA-256 of
-  the server's static public key and is checked against
-  `server_static_pub_fingerprint` on every connection.
+The channel protects the way to the server, it does not make the server
+trustworthy. The server decides which character a session owns, whether the
+password is right, and which packets it accepts. A client that breaks the
+channel only talks to itself.
 
-### Compatibility
-
-Clients and servers speaking `PROTOCOL_VERSION = 10` keep working unchanged.
-A deployment can require v11 by setting `MMORPG3D_REQUIRE_SECURE_CHANNEL=1`
-on the server; legacy clients then fail with `protocol_mismatch` and the
-existing integration tests opt in (or out) per environment without code
-changes to assertions.
+The X25519 of the project is a pure GDScript implementation
+(`shared/protocol/x25519.gd`), and it is not constant time: the ladder
+branches on the bits of the scalar. That is a known limitation of the scope
+of the project, and the implementation is checked against the test vectors of
+RFC 7748.

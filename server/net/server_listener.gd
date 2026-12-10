@@ -25,12 +25,19 @@ signal party_requested(peer_id: int, action: String, target_peer_id: int)
 
 const ProtocolConstantsType: GDScript = preload("res://shared/protocol/protocol_constants.gd")
 const PacketCodecType: GDScript = preload("res://shared/protocol/packet_codec.gd")
+const SecureChannelType: GDScript = preload("res://shared/protocol/secure_channel.gd")
+const ServerKeyProviderType: GDScript = preload("res://server/net/server_key_provider.gd")
 const PROJECT_LOGGER: GDScript = preload("res://shared/logging/project_logger.gd")
 
 var peer: ENetMultiplayerPeer
 var sessions: Dictionary = {}
 var started: bool = false
 var character_service: RefCounted = null
+## The long term key pair of the server.
+##
+## The key belongs to the identity of the server, so every client that
+## pins that identity can check that it talks to the right server.
+var _server_static_key: Dictionary = {}
 
 
 ## Sets the service that resolves the identity of a handshake.
@@ -42,6 +49,11 @@ func set_character_service(service: RefCounted) -> void:
 
 
 func start(port: int = ProtocolConstantsType.SERVER_PORT) -> bool:
+	if _server_static_key.is_empty():
+		_server_static_key = _load_server_key()
+		if _server_static_key.is_empty():
+			push_error("The server has no long term key for the protected channel")
+			return false
 	peer = ENetMultiplayerPeer.new()
 	var error: Error = peer.create_server(port, 50, 2, 0, 0)
 	if error != OK:
@@ -91,13 +103,35 @@ func handle_packet(peer_id: int, channel: int, packet: PackedByteArray) -> void:
 		push_warning("Rate limit exceeded for peer %d" % peer_id)
 		return
 
-	var envelope: Dictionary = PacketCodecType.decode(packet)
-	if envelope.is_empty():
-		return
+	var envelope: Dictionary = {}
+	if session.secure_ready:
+		envelope = SecureChannelType.unwrap_secure(packet, session.secure_channel)
+		if envelope.is_empty():
+			push_warning(
+				"Rejected protected packet from peer %d: %s"
+				% [peer_id, str(session.secure_channel.get("reject_reason", "unknown"))]
+			)
+			return
+	else:
+		# Before the channel is open, the only packet the server accepts is
+		# the key exchange. Every other packet is an unprotected session,
+		# and the server refuses it.
+		envelope = PacketCodecType.decode(packet)
+		if envelope.is_empty():
+			return
+		if envelope["opcode"] != ProtocolConstantsType.OPCODE_KEY_EXCHANGE:
+			session.send(
+				ProtocolConstantsType.OPCODE_HELLO_REJECTED,
+				{"reason": "secure_channel_required"},
+			)
+			push_warning("Rejected unprotected packet from peer %d" % peer_id)
+			return
 
 	var opcode: int = envelope["opcode"]
 	var payload: Dictionary = envelope["payload"]
-	if opcode == ProtocolConstantsType.OPCODE_HELLO:
+	if opcode == ProtocolConstantsType.OPCODE_KEY_EXCHANGE:
+		handle_key_exchange(session, peer_id, payload)
+	elif opcode == ProtocolConstantsType.OPCODE_HELLO:
 		handle_hello(session, peer_id, payload)
 	elif opcode == ProtocolConstantsType.OPCODE_KEEPALIVE:
 		if session.authenticated:
@@ -127,8 +161,82 @@ func handle_packet(peer_id: int, channel: int, packet: PackedByteArray) -> void:
 		handle_chat_request(session, peer_id, payload)
 	elif opcode == ProtocolConstantsType.OPCODE_PARTY_REQUEST:
 		handle_party_request(session, peer_id, payload)
+	elif opcode == ProtocolConstantsType.OPCODE_PASSWORD_CHANGE:
+		handle_password_change(session, peer_id, payload)
 	else:
 		push_warning("Unknown opcode %d from peer %d" % [opcode, peer_id])
+
+
+## Handles the key exchange of a client.
+##
+## The client sends its public key, and the server answers with its
+## ephemeral public key, its long term public key, and a challenge. The
+## two sides derive the keys of the channel from the two shared secrets.
+##
+## The answer travels in the clear, because the client needs it to derive
+## the keys. It holds no secret of the channel itself.
+func handle_key_exchange(session: RefCounted, peer_id: int, payload: Dictionary) -> void:
+	if session.secure_ready:
+		push_warning("Rejected a second key exchange from peer %d" % peer_id)
+		return
+	var client_public_key_value: Variant = payload.get("client_public_key")
+	if not client_public_key_value is PackedByteArray:
+		session.send(ProtocolConstantsType.OPCODE_HELLO_REJECTED, {"reason": "invalid_key_exchange"})
+		push_warning("Rejected malformed key exchange from peer %d" % peer_id)
+		return
+	var client_public_key: PackedByteArray = client_public_key_value
+	if client_public_key.size() != SecureChannelType.KEY_SIZE:
+		session.send(ProtocolConstantsType.OPCODE_HELLO_REJECTED, {"reason": "invalid_key_exchange"})
+		push_warning("Rejected malformed key exchange from peer %d" % peer_id)
+		return
+
+	# The ephemeral key of the server belongs to this connection, so a key
+	# that is compromised later does not open the sessions of the past.
+	var ephemeral_key: Dictionary = SecureChannelType.generate_key_pair()
+	var challenge: PackedByteArray = Crypto.new().generate_random_bytes(
+		SecureChannelType.CHALLENGE_SIZE,
+	)
+	var keys: Dictionary = SecureChannelType.derive_server_keys(
+		ephemeral_key["private_key"],
+		_server_static_key["private_key"],
+		client_public_key,
+		challenge,
+	)
+	if keys.is_empty():
+		session.send(ProtocolConstantsType.OPCODE_HELLO_REJECTED, {"reason": "key_exchange_failed"})
+		push_warning("Rejected key exchange of peer %d: the shared secret is empty" % peer_id)
+		return
+
+	session.open_secure_channel(keys["enc_key"], keys["mac_key"])
+	var answer: Dictionary = SecureChannelType.build_key_exchange_result(
+		ephemeral_key["public_key"],
+		_server_static_key["public_key"],
+		challenge,
+	)
+	var send_error: Error = session.send_plain(
+		ProtocolConstantsType.OPCODE_KEY_EXCHANGE_RESULT,
+		answer,
+	)
+	if send_error != OK:
+		push_warning("Failed to send the key exchange answer to peer %d: %s" % [peer_id, send_error])
+
+
+## Reads the long term key of the server.
+##
+## The key comes from the environment, and the development key of the
+## repository is the fallback. A server whose key is not the pinned one
+## cannot be reached by a client that checks the pin, so the server says
+## it at the start instead of waiting for connections that never come.
+func _load_server_key() -> Dictionary:
+	var key_pair: Dictionary = ServerKeyProviderType.load_key_pair()
+	if key_pair.is_empty():
+		return {}
+	if not ServerKeyProviderType.matches_pinned_identity(key_pair["public_key"]):
+		PROJECT_LOGGER.log_warning(
+			"The long term key of the server does not match the pinned identity "
+			+ "in resources/data/server_identity.json"
+		)
+	return key_pair
 
 
 ## Handles the handshake of a client.
@@ -162,11 +270,13 @@ func handle_hello(session: RefCounted, peer_id: int, payload: Dictionary) -> voi
 
 	var character_id_value: Variant = payload.get("character_id", "")
 	var character_token_value: Variant = payload.get("character_token", "")
+	var password_value: Variant = payload.get("password", "")
 	var authentication: Dictionary = character_service.call(
 		"authenticate",
 		str(character_id_value),
 		str(character_token_value),
 		requested_name,
+		str(password_value),
 	)
 	if not bool(authentication.get("ok", false)):
 		var reason: String = str(authentication.get("reason", "identity_error"))
@@ -175,16 +285,20 @@ func handle_hello(session: RefCounted, peer_id: int, payload: Dictionary) -> voi
 		return
 
 	var character_id: String = str(authentication.get("character_id", ""))
-	var claim_result: Dictionary = character_service.call(
-		"claim_session",
-		character_id,
-		peer_id,
-	)
-	if not bool(claim_result.get("ok", false)):
-		var reason: String = str(claim_result.get("reason", "character_in_use"))
-		session.send(ProtocolConstantsType.OPCODE_HELLO_REJECTED, {"reason": reason})
-		push_warning("Rejected handshake of peer %d: %s" % [peer_id, reason])
-		return
+	# A client that authenticates a second time with the same identity owns
+	# the session already, so the claim of the session is no conflict. The
+	# second handshake is the setup of the password of the character.
+	if not character_service.call("is_session_owner", character_id, peer_id):
+		var claim_result: Dictionary = character_service.call(
+			"claim_session",
+			character_id,
+			peer_id,
+		)
+		if not bool(claim_result.get("ok", false)):
+			var reason: String = str(claim_result.get("reason", "character_in_use"))
+			session.send(ProtocolConstantsType.OPCODE_HELLO_REJECTED, {"reason": reason})
+			push_warning("Rejected handshake of peer %d: %s" % [peer_id, reason])
+			return
 
 	session.authenticated = true
 	session.character_id = character_id
@@ -206,6 +320,7 @@ func handle_hello(session: RefCounted, peer_id: int, payload: Dictionary) -> voi
 		peer_id,
 		character_id,
 		str(authentication.get("character_token", "")),
+		bool(authentication.get("password_setup_required", false)),
 	)
 
 
@@ -218,12 +333,14 @@ func _send_hello_accepted(
 	peer_id: int,
 	character_id: String,
 	character_token: String,
+	password_setup_required: bool = false,
 ) -> void:
 	var send_error: Error = session.send(ProtocolConstantsType.OPCODE_HELLO_ACCEPTED, {
 		"protocol": ProtocolConstantsType.PROTOCOL_VERSION,
 		"player_id": peer_id,
 		"character_id": character_id,
 		"character_token": character_token,
+		"password_setup_required": password_setup_required,
 	})
 	if send_error != OK:
 		push_warning("Failed to send hello response to peer %d: %s" % [peer_id, send_error])
@@ -499,6 +616,41 @@ func send_zone_transfer_result(
 	)
 	if send_error != OK:
 		push_warning("Failed to send zone transfer result to peer %d: %s" % [peer_id, send_error])
+
+
+## Handles a request to change the password of the character.
+##
+## The request carries the old password and the new one. The server only
+## writes the new password when the old one is right, so a session that
+## does not know the password cannot change it.
+func handle_password_change(session: RefCounted, peer_id: int, payload: Dictionary) -> void:
+	if not session.authenticated:
+		push_warning("Password change before authentication from peer %d" % peer_id)
+		return
+	var old_password_value: Variant = payload.get("old_password", "")
+	var new_password_value: Variant = payload.get("new_password", "")
+	if not old_password_value is String or not new_password_value is String:
+		push_warning("Rejected malformed password change from peer %d" % peer_id)
+		return
+	if character_service == null:
+		session.send(
+		ProtocolConstantsType.OPCODE_PASSWORD_CHANGE_RESULT,
+		{"accepted": false, "reason": "accounts_unavailable"},
+	)
+		return
+	var change_result: Dictionary = character_service.call(
+		"change_password",
+		str(session.character_id),
+		str(old_password_value),
+		str(new_password_value),
+	)
+	session.send(
+		ProtocolConstantsType.OPCODE_PASSWORD_CHANGE_RESULT,
+		{
+			"accepted": bool(change_result.get("ok", false)),
+			"reason": str(change_result.get("reason", "password_error")),
+		},
+	)
 
 
 func send_ability_cast_result(peer_id: int, result: Dictionary) -> void:

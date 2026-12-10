@@ -9,6 +9,10 @@ const MIGRATIONS: Array[Dictionary] = [
 		"version": 2,
 		"file": "res://server/db/migrations/0002_character_progress.sql",
 	},
+	{
+		"version": 3,
+		"file": "res://server/db/migrations/0003_accounts.sql",
+	},
 ]
 
 

@@ -14,12 +14,12 @@ const INSERT_SQL: String = (
 	"INSERT INTO characters ("
 	+ "character_id, character_name, character_token_hash, class_id, level, "
 	+ "experience, gold, zone_id, position_x, position_y, position_z, "
-	+ "health, resource, inventory, equipment, quests"
+	+ "health, resource, inventory, equipment, quests, password_set"
 	+ ") VALUES ("
 	+ "$1::uuid, $2::text, $3::text, $4::text, $5::smallint, $6::bigint, "
 	+ "$7::integer, $8::text, $9::double precision, $10::double precision, "
 	+ "$11::double precision, $12::double precision, $13::double precision, "
-	+ "$14::jsonb, $15::jsonb, $16::jsonb"
+	+ "$14::jsonb, $15::jsonb, $16::jsonb, $17::boolean"
 	+ ")"
 )
 
@@ -41,6 +41,7 @@ const SAVE_SQL: String = (
 	+ "inventory = EXCLUDED.inventory, "
 	+ "equipment = EXCLUDED.equipment, "
 	+ "quests = EXCLUDED.quests, "
+	+ "password_set = EXCLUDED.password_set, "
 	+ "updated_at = CURRENT_TIMESTAMP"
 )
 
@@ -51,7 +52,8 @@ const LOAD_SQL: String = (
 	+ "position_x::text AS position_x, position_y::text AS position_y, "
 	+ "position_z::text AS position_z, health::text AS health, "
 	+ "resource::text AS resource, inventory::text AS inventory, "
-	+ "equipment::text AS equipment, quests::text AS quests "
+	+ "equipment::text AS equipment, quests::text AS quests, "
+	+ "password_set::text AS password_set "
 	+ "FROM characters WHERE character_id = $1::uuid"
 )
 
@@ -89,6 +91,7 @@ const ROW_FIELDS: Array[String] = [
 	"inventory",
 	"equipment",
 	"quests",
+	"password_set",
 ]
 
 const UUID_REGEX: String = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
@@ -177,6 +180,7 @@ func _write_character(query: String, character: Dictionary) -> Dictionary:
 			JSON.stringify(character["inventory"]),
 			JSON.stringify(character["equipment"]),
 			JSON.stringify(character["quests"]),
+			bool(character.get("password_set", false)),
 		],
 	)
 	if not _is_ok(query_result):
@@ -241,6 +245,7 @@ func _decode_character(row: Dictionary) -> Dictionary:
 		"inventory": inventory_result["value"],
 		"equipment": equipment_result["value"],
 		"quests": quests_result["value"],
+		"password_set": str(row["password_set"]) == "true",
 	}
 	return {"ok": true, "character": character}
 
@@ -300,6 +305,8 @@ func _validate_character(character: Dictionary) -> String:
 	var quests_error: String = _validate_quests(character["quests"])
 	if not quests_error.is_empty():
 		return quests_error
+	if character.has("password_set") and typeof(character["password_set"]) != TYPE_BOOL:
+		return "Character password flag must be a boolean."
 	return ""
 
 

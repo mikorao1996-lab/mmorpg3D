@@ -4,7 +4,7 @@ const ProtocolConstantsType: GDScript = preload("res://shared/protocol/protocol_
 
 
 func run() -> bool:
-	if ProtocolConstantsType.PROTOCOL_VERSION != 10:
+	if ProtocolConstantsType.PROTOCOL_VERSION != 11:
 		push_error("Unexpected protocol version")
 		return false
 	if (
@@ -57,11 +57,23 @@ func run() -> bool:
 	):
 		push_error("Party request and result opcodes must differ")
 		return false
+	if (
+		ProtocolConstantsType.OPCODE_KEY_EXCHANGE
+		== ProtocolConstantsType.OPCODE_KEY_EXCHANGE_RESULT
+		or ProtocolConstantsType.OPCODE_PASSWORD_CHANGE
+		== ProtocolConstantsType.OPCODE_PASSWORD_CHANGE_RESULT
+	):
+		push_error("The opcodes of the secure channel must differ")
+		return false
 	var new_opcodes: Array[int] = [
 		ProtocolConstantsType.OPCODE_CHAT_SAY_REQUEST,
 		ProtocolConstantsType.OPCODE_CHAT_MESSAGE,
 		ProtocolConstantsType.OPCODE_PARTY_REQUEST,
 		ProtocolConstantsType.OPCODE_PARTY_RESULT,
+		ProtocolConstantsType.OPCODE_KEY_EXCHANGE,
+		ProtocolConstantsType.OPCODE_KEY_EXCHANGE_RESULT,
+		ProtocolConstantsType.OPCODE_PASSWORD_CHANGE,
+		ProtocolConstantsType.OPCODE_PASSWORD_CHANGE_RESULT,
 	]
 	for opcode: int in new_opcodes:
 		for known_opcode: int in [
@@ -93,6 +105,20 @@ func run() -> bool:
 				return false
 	if ProtocolConstantsType.MAX_PACKET_SIZE_BYTES <= 0:
 		push_error("Packet size limit must be positive")
+		return false
+	if ProtocolConstantsType.MAX_SECURE_PACKET_SIZE_BYTES < ProtocolConstantsType.MAX_PACKET_SIZE_BYTES:
+		push_error("The limit of the protected channel is below the limit of a plain packet")
+		return false
+	if ProtocolConstantsType.SECURE_NONCE_SIZE_BYTES <= 0 \
+			or ProtocolConstantsType.SECURE_IV_SIZE_BYTES <= 0 \
+			or ProtocolConstantsType.SECURE_MAC_SIZE_BYTES <= 0:
+		push_error("The parts of a protected packet need a positive size")
+		return false
+	if ProtocolConstantsType.SECURE_REPLAY_WINDOW <= 0:
+		push_error("The replay window of the protected channel must be positive")
+		return false
+	if ProtocolConstantsType.MAX_PASSWORD_LENGTH <= 0:
+		push_error("The limit of the password must be positive")
 		return false
 	if ProtocolConstantsType.SNAPSHOT_CHANNEL == ProtocolConstantsType.EVENT_CHANNEL:
 		push_error("Snapshot and event channels must differ")

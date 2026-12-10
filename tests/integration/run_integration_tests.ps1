@@ -18,7 +18,10 @@ $integrationScenes = @(
 	"res://tests/integration/chat_loopback.tscn",
 	"res://tests/integration/landscape_loopback.tscn",
 	"res://tests/integration/hub_content_loopback.tscn",
-	"res://tests/integration/persistence_loopback.tscn"
+	"res://tests/integration/persistence_loopback.tscn",
+	"res://tests/integration/zone_content_loopback.tscn",
+	"res://tests/integration/keepalive_loopback.tscn",
+	"res://tests/integration/auth_loopback.tscn"
 )
 
 foreach ($integrationScene in $integrationScenes) {

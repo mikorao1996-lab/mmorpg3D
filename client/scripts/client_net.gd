@@ -3,6 +3,8 @@ extends Node
 
 const ProtocolConstantsType: GDScript = preload("res://shared/protocol/protocol_constants.gd")
 const PacketCodecType: GDScript = preload("res://shared/protocol/packet_codec.gd")
+const SecureChannelType: GDScript = preload("res://shared/protocol/secure_channel.gd")
+const ServerIdentityType: GDScript = preload("res://shared/protocol/server_identity.gd")
 const CharacterIdentityType: GDScript = preload("res://client/scripts/character_identity.gd")
 
 const MAX_IDENTITY_RECOVERIES: int = 1
@@ -79,6 +81,7 @@ signal party_result_received(
 	inviter_peer_id: int,
 	inviter_name: String,
 )
+signal password_change_completed(accepted: bool, reason: String)
 
 var peer: ENetMultiplayerPeer
 var is_connected: bool = false
@@ -92,6 +95,21 @@ var _server_port: int = ProtocolConstantsType.SERVER_PORT
 var _identity_recoveries: int = 0
 var _sequence: int = 0
 var _keepalive_accumulator: float = 0.0
+## The state of the protected channel of the connection.
+##
+## The channel is empty until the client proved that it knows the key
+## exchange of the connection, and every packet after that travels
+## inside the channel.
+var _channel_state: Dictionary = {}
+var _channel_ready: bool = false
+var _client_key_pair: Dictionary = {}
+var _key_exchange_sent: bool = false
+var _password_setup_sent: bool = false
+## The fingerprint of the server the client expects.
+##
+## The value is empty for the pinned identity of the build. A test can
+## replace it to check that a client refuses another server.
+var _expected_fingerprint: PackedByteArray = PackedByteArray()
 
 
 func connect_to_server(address: String, port: int = ProtocolConstantsType.SERVER_PORT) -> Error:
@@ -121,6 +139,9 @@ func disconnect_from_server() -> void:
 	is_connected = false
 	_transport_connected = false
 	_hello_sent = false
+	_key_exchange_sent = false
+	_channel_ready = false
+	_channel_state = {}
 
 
 func _process(delta: float) -> void:
@@ -129,12 +150,14 @@ func _process(delta: float) -> void:
 	peer.poll()
 	if peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED:
 		_transport_connected = true
-		if not _hello_sent:
-			var send_error: Error = send_hello()
-			if send_error != OK:
-				push_error("Failed to send hello packet: %s" % send_error)
+		if not _key_exchange_sent:
+			# The handshake of the session starts with the key exchange, so
+			# the credentials of the client travel inside the channel.
+			var exchange_error: Error = send_key_exchange()
+			if exchange_error != OK:
+				push_error("Failed to send key exchange packet: %s" % exchange_error)
 			else:
-				_hello_sent = true
+				_key_exchange_sent = true
 	elif _transport_connected and peer.get_connection_status() == MultiplayerPeer.CONNECTION_DISCONNECTED:
 		_transport_connected = false
 		is_connected = false
@@ -142,7 +165,9 @@ func _process(delta: float) -> void:
 
 	_send_keepalive_if_due(delta)
 
-	while peer.get_available_packet_count() > 0:
+	# The peer can be closed while a packet is read, for example when the
+	# client refuses the server, so the loop watches the peer.
+	while peer != null and peer.get_available_packet_count() > 0:
 		var channel: int = peer.get_packet_channel()
 		var packet: PackedByteArray = peer.get_packet()
 		handle_packet(channel, packet)
@@ -153,12 +178,28 @@ func handle_packet(channel: int, packet: PackedByteArray) -> void:
 			and channel != ProtocolConstantsType.SNAPSHOT_CHANNEL:
 		push_warning("Rejected packet on unsupported channel")
 		return
-	var envelope: Dictionary = PacketCodecType.decode(packet)
-	if envelope.is_empty():
-		return
+	var envelope: Dictionary = {}
+	if _channel_ready:
+		envelope = SecureChannelType.unwrap_secure(packet, _channel_state)
+		if envelope.is_empty():
+			# The packet was changed on the way, or it was captured earlier.
+			return
+	else:
+		envelope = PacketCodecType.decode(packet)
+		if envelope.is_empty():
+			return
 
 	var opcode: int = envelope["opcode"]
 	var payload: Dictionary = envelope["payload"]
+	if opcode == ProtocolConstantsType.OPCODE_KEY_EXCHANGE_RESULT:
+		_handle_key_exchange_result(payload)
+		return
+	if not _channel_ready:
+		# Before the channel is open, the client only understands the
+		# rejection of the server.
+		if opcode == ProtocolConstantsType.OPCODE_HELLO_REJECTED:
+			hello_rejected.emit(str(payload.get("reason", "unknown")))
+		return
 	if channel == ProtocolConstantsType.SNAPSHOT_CHANNEL:
 		if not is_connected or opcode != ProtocolConstantsType.OPCODE_WORLD_SNAPSHOT:
 			push_warning("Rejected unexpected snapshot packet")
@@ -177,6 +218,19 @@ func handle_packet(channel: int, packet: PackedByteArray) -> void:
 				hello_rejected.emit("protocol_mismatch")
 				return
 			_store_issued_identity(payload)
+			if bool(payload.get("password_setup_required", false)) \
+					and not _password_setup_sent:
+				# The character has no password yet. The client makes one and
+				# sends the handshake again, so every character owns a password
+				# and the server can ask for it on the next login.
+				_password_setup_sent = true
+				var identity: RefCounted = _ensure_identity()
+				if str(identity.get("password")).is_empty():
+					identity.call("set_password", _generate_password())
+				var setup_error: Error = send_hello()
+				if setup_error != OK:
+					push_error("Failed to send the hello with the password: %s" % setup_error)
+				return
 			is_connected = true
 			connected.emit()
 			hello_accepted.emit(protocol_value, player_id_value)
@@ -384,6 +438,13 @@ func handle_packet(channel: int, packet: PackedByteArray) -> void:
 				chat_system_key,
 				chat_reason,
 			)
+		ProtocolConstantsType.OPCODE_PASSWORD_CHANGE_RESULT:
+			var change_accepted: Variant = payload.get("accepted", null)
+			var change_reason: Variant = payload.get("reason", null)
+			if not change_accepted is bool or not change_reason is String:
+				push_warning("Rejected malformed password change result")
+				return
+			password_change_completed.emit(change_accepted, change_reason)
 		ProtocolConstantsType.OPCODE_PARTY_RESULT:
 			var party_accepted: Variant = payload.get("accepted", null)
 			var party_reason: Variant = payload.get("reason", null)
@@ -419,18 +480,113 @@ func handle_packet(channel: int, packet: PackedByteArray) -> void:
 
 ## Sends the handshake to the server.
 ##
-## The handshake carries the identity of the character, so the server can find
-## the stored progress of this client.
+## The handshake carries the identity of the character and the password of
+## the account, so the server can find the stored progress of this client
+## and can check the password. It travels inside the protected channel.
 func send_hello() -> Error:
 	if player_name.strip_edges().is_empty():
 		player_name = "Traveler-%d" % (randi() % 900 + 100)
 	var identity: RefCounted = _ensure_identity()
+	if str(identity.get("password")).is_empty():
+		# A character without a password gets one before the first
+		# handshake, so the server can store it with the account.
+		identity.call("set_password", _generate_password())
 	return send_packet(ProtocolConstantsType.OPCODE_HELLO, {
 		"protocol": ProtocolConstantsType.PROTOCOL_VERSION,
 		"name": player_name,
 		"character_id": str(identity.get("character_id")),
 		"character_token": str(identity.get("character_token")),
+		"password": str(identity.get("password")),
 	})
+
+
+## Sends the key exchange to the server.
+##
+## The message carries the public key of the client and travels in the
+## clear: it is the only part of the handshake that an attacker can read,
+## and it holds no secret of the channel.
+func send_key_exchange() -> Error:
+	_client_key_pair = SecureChannelType.generate_key_pair()
+	return send_packet(
+		ProtocolConstantsType.OPCODE_KEY_EXCHANGE,
+		SecureChannelType.build_key_exchange(_client_key_pair["public_key"]),
+	)
+
+
+## Handles the answer of the server to the key exchange.
+##
+## The client checks the fingerprint of the long term key of the server
+## against the pinned one, and it derives the keys of the channel with the
+## pinned key. A server with another key is refused, so the client never
+## sends its credentials to a server it does not know.
+func _handle_key_exchange_result(payload: Dictionary) -> void:
+	var ephemeral_public_value: Variant = payload.get("server_ephemeral_public_key")
+	var static_public_value: Variant = payload.get("server_static_public_key")
+	var challenge_value: Variant = payload.get("server_challenge")
+	if not ephemeral_public_value is PackedByteArray \
+			or not static_public_value is PackedByteArray \
+			or not challenge_value is PackedByteArray:
+		push_warning("Rejected malformed key exchange answer")
+		hello_rejected.emit("invalid_key_exchange")
+		_disconnect_after_rejection()
+		return
+
+	var identity: Dictionary = ServerIdentityType.load_identity()
+	if identity.is_empty():
+		push_warning("The pinned identity of the server is missing")
+		hello_rejected.emit("server_identity_missing")
+		_disconnect_after_rejection()
+		return
+	var pinned_public_key: PackedByteArray = identity["server_public_key"]
+	var expected_fingerprint: PackedByteArray = identity["fingerprint"]
+	if _expected_fingerprint.size() == SecureChannelType.KEY_SIZE:
+		# A test of a wrong pin replaces the fingerprint of the identity.
+		expected_fingerprint = _expected_fingerprint
+	if not ServerIdentityType.matches_pin(static_public_value, expected_fingerprint):
+		push_warning("The server does not have the pinned identity")
+		hello_rejected.emit("server_identity_mismatch")
+		_disconnect_after_rejection()
+		return
+
+	var keys: Dictionary = SecureChannelType.derive_client_keys(
+		_client_key_pair["private_key"],
+		ephemeral_public_value,
+		pinned_public_key,
+		challenge_value,
+	)
+	if keys.is_empty():
+		hello_rejected.emit("key_exchange_failed")
+		_disconnect_after_rejection()
+		return
+
+	_channel_state = SecureChannelType.new_channel(keys["enc_key"], keys["mac_key"])
+	_channel_ready = true
+	var hello_error: Error = send_hello()
+	if hello_error != OK:
+		push_error("Failed to send the hello packet: %s" % hello_error)
+
+
+## Expects another fingerprint of the server.
+##
+## The value replaces the pinned fingerprint of the build, so a test can
+## check that a client refuses a server with another identity.
+func set_expected_server_fingerprint(fingerprint: PackedByteArray) -> void:
+	_expected_fingerprint = fingerprint.duplicate()
+
+
+## Closes the connection after the server was refused.
+func _disconnect_after_rejection() -> void:
+	if peer != null:
+		peer.close()
+	peer = null
+	is_connected = false
+	_transport_connected = false
+	_channel_ready = false
+
+
+## Makes a password for a character that has none.
+func _generate_password() -> String:
+	return Crypto.new().generate_random_bytes(16).hex_encode()
 
 
 ## Returns the identity of the character of this client.
@@ -457,6 +613,9 @@ func _recover_from_unknown_character() -> void:
 	is_connected = false
 	_transport_connected = false
 	_hello_sent = false
+	_key_exchange_sent = false
+	_channel_ready = false
+	_channel_state = {}
 	var error: Error = connect_to_server(_server_address, _server_port)
 	if error != OK:
 		push_error("Failed to reconnect to the server: %s" % error)
@@ -630,6 +789,21 @@ func request_party_action(action: String, target_peer_id: int = 0) -> Error:
 	})
 
 
+## Requests a change of the password of the character.
+##
+## The request carries the old password and the new one. The server only
+## accepts it when the old password is right.
+func request_password_change(old_password: String, new_password: String) -> Error:
+	if not is_connected:
+		return ERR_UNCONFIGURED
+	if old_password.is_empty() or new_password.is_empty():
+		return ERR_INVALID_PARAMETER
+	return send_packet(ProtocolConstantsType.OPCODE_PASSWORD_CHANGE, {
+		"old_password": old_password,
+		"new_password": new_password,
+	})
+
+
 ## Keeps the identity the server issued for this client.
 ##
 ## The server sends the secret only when it issues it, so an existing
@@ -653,7 +827,16 @@ func send_packet(opcode: int, payload: Dictionary = {}) -> Error:
 	if peer == null:
 		return ERR_UNCONFIGURED
 	var sequence: int = PacketCodecType.next_sequence(_sequence)
-	var packet: PackedByteArray = PacketCodecType.encode(opcode, payload, sequence)
+	var packet: PackedByteArray = PackedByteArray()
+	if _channel_ready:
+		# Every packet after the key exchange travels inside the protected
+		# channel, so the payload of the game is not readable on the wire.
+		packet = SecureChannelType.wrap_secure(
+			PacketCodecType.build_envelope(opcode, payload, sequence),
+			_channel_state,
+		)
+	else:
+		packet = PacketCodecType.encode(opcode, payload, sequence)
 	if packet.is_empty():
 		return ERR_INVALID_DATA
 	var server_peer: ENetPacketPeer = peer.get_peer(1)

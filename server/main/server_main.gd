@@ -56,12 +56,15 @@ func _ready() -> void:
 		simulation_config,
 		game_data_registry,
 	)
+	# The accounts of the characters live next to the characters, so the
+	# server can check the password of a character in both modes.
 	character_service = CharacterSessionServiceType.from_repository(
 		storage_result["repository"],
 		str((simulation_config["zone_ids"] as Array)[0]),
 		str(simulation_config.get("player_class_id", "warrior")),
 		Vector3.ZERO,
 		int(simulation_config.get("starting_gold", 0)),
+		storage_result.get("account_repository", null),
 	)
 	_autosave_interval_seconds = float(
 		simulation_config.get("character_autosave_interval_seconds", 30.0)

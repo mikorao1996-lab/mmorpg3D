@@ -15,6 +15,35 @@ Each registry must contain at least one entry. IDs are non-empty, unique strings
 If a file, entry, enum, numeric value, or cross-registry reference is invalid,
 loading fails and the headless server does not start.
 
+## Server identity
+
+File: `resources/data/server_identity.json`
+
+- `schema_version`: `1`.
+- `server_public_key`: the long term public key of the server, 32 bytes as
+  a hex string. It is the key of the second Diffie-Hellman exchange of the
+  handshake, so the client computes the keys of the channel with it and
+  not with the key that arrived over the wire.
+- `server_public_key_fingerprint_sha256`: the SHA-256 digest of the public
+  key, 32 bytes as a hex string. The client compares the fingerprint of
+  the key that the server sends during the key exchange with this pin, and
+  it refuses the connection when the two differ. The file is read by
+  `shared/protocol/server_identity.gd`, which also checks that the
+  fingerprint belongs to the key.
+- `note`: a free text for the reader of the file.
+
+The file is not a game data registry: `GameDataRegistry.load_all()` does
+not read it, and the schema version of the registries stays `3`.
+
+The private key of the server is not in the file. It comes from the
+environment variable `MMORPG3D_SERVER_X25519_PRIVATE_KEY` (32 bytes as a
+hex string), and the development key of the repository is the fallback of
+the server (`server/net/server_key_provider.gd`). The development key is
+public, so it protects nothing but the local play; a production server
+sets the variable and writes the fingerprint of its own key into this
+file. A server whose key is not the pinned one logs the mismatch at the
+start, because no client that checks the pin can reach it.
+
 ## Items
 
 File: `resources/data/items.json`
@@ -228,6 +257,22 @@ Both the database persistence and the chat are implemented:
   migrations of the table are `server/db/migrations/0001_create_characters.sql`
   and `server/db/migrations/0002_character_progress.sql`
   (`server/db/database_migrations.gd:3`).
+- The accounts of the characters live in the table `accounts`, which the
+  migration `server/db/migrations/0003_accounts.sql` creates. The row of an
+  account holds the hash of the password, the salt of the hash, and the
+  algorithm, so the database never holds a password itself. The migration
+  adds the flag `characters.password_set` as well, which tells that the
+  character owns a password. The repositories are
+  `server/db/account_repository.gd` for PostgreSQL and
+  `server/db/memory_account_repository.gd` for the in-memory fallback, and
+  the storage hands both of them to the session service
+  (`server/db/character_storage.gd:60`). The hash itself is built by
+  `server/db/password_hasher.gd`: PBKDF2-HMAC-SHA256 with 600000
+  iterations, built from the HMAC of Godot, without an external library.
+  The hash carries its parameters, so a row that was written with another
+  number of iterations is still checked the way it was written, and the
+  column `password_algo` names the algorithm, so Argon2id of PostgreSQL
+  can live next to it.
 - The chat lives in `server/systems/chat_system.gd` and
   `server/systems/party_system.gd`. The server decides who receives a message
   (`server/world/server_world.gd:50`), and the loopback scenario

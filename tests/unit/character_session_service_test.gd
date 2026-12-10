@@ -3,8 +3,9 @@ extends RefCounted
 ## Unit checks of the character session service.
 ##
 ## The service owns the identity of a character: it issues a character and a
-## secret, it only opens a character for the client that owns the secret, and
-## it stores the progress of a session.
+## secret, it only opens a character for the client that owns the secret, it
+## sends a new secret for every login, and it stores the progress of a
+## session.
 
 const CharacterSessionServiceType: GDScript = preload("res://server/systems/character_session_service.gd")
 const InMemoryRepositoryType: GDScript = preload("res://tests/support/in_memory_character_repository.gd")
@@ -62,8 +63,20 @@ func run() -> bool:
 	var reopened: Dictionary = service.call("authenticate", character_id, character_token, "")
 	if not _check(bool(reopened.get("ok", false)), "the owner of a character must open it"):
 		return false
-	if not str(reopened.get("character_token", "")).is_empty():
-		push_error("the server must not send the secret of a known character again")
+	# The secret of the session is new for every login, so the client keeps
+	# the secret the server sends and the old one is gone.
+	var rotated_token: String = str(reopened.get("character_token", ""))
+	if rotated_token.is_empty():
+		push_error("the server must send a new secret for every login")
+		return false
+	if rotated_token == character_token:
+		push_error("the new secret must differ from the old one")
+		return false
+	var stale: Dictionary = service.call("authenticate", character_id, character_token, "")
+	if not _check(
+		not bool(stale.get("ok", true)) and str(stale.get("reason", "")) == "identity_mismatch",
+		"an old secret must not open a character",
+	):
 		return false
 	if str(reopened.get("character_name", "")) != "Hero":
 		push_error("a known character keeps its stored name")
@@ -72,7 +85,7 @@ func run() -> bool:
 	var unknown: Dictionary = service.call(
 		"authenticate",
 		"11111111-2222-4333-8444-555555555555",
-		character_token,
+		rotated_token,
 		"",
 	)
 	if not _check(
@@ -81,7 +94,7 @@ func run() -> bool:
 	):
 		return false
 
-	var invalid: Dictionary = service.call("authenticate", "not-a-uuid", character_token, "")
+	var invalid: Dictionary = service.call("authenticate", "not-a-uuid", rotated_token, "")
 	if not _check(
 			not bool(invalid.get("ok", true)) and str(invalid.get("reason", "")) == "invalid_identity",
 			"a malformed identifier must be rejected",
@@ -103,7 +116,7 @@ func run() -> bool:
 	if not _check(bool(saved.get("ok", false)), "the progress of a session must be stored"):
 		return false
 
-	var restored: Dictionary = service.call("authenticate", character_id, character_token, "")
+	var restored: Dictionary = service.call("authenticate", character_id, rotated_token, "")
 	var restored_state: Dictionary = restored.get("state", {})
 	if int(restored_state.get("level", 0)) != 3:
 		push_error("the stored level must be restored")

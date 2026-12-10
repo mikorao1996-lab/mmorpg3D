@@ -15,6 +15,8 @@ extends RefCounted
 
 const CharacterRepositoryType: GDScript = preload("res://server/db/character_repository.gd")
 const MemoryCharacterRepositoryType: GDScript = preload("res://server/db/memory_character_repository.gd")
+const AccountRepositoryType: GDScript = preload("res://server/db/account_repository.gd")
+const MemoryAccountRepositoryType: GDScript = preload("res://server/db/memory_account_repository.gd")
 const DatabaseBootstrapType: GDScript = preload("res://server/db/database_bootstrap.gd")
 const PROJECT_LOGGER: GDScript = preload("res://shared/logging/project_logger.gd")
 
@@ -62,6 +64,7 @@ func _open_memory() -> Dictionary:
 		"ok": true,
 		"mode": MODE_MEMORY,
 		"repository": MemoryCharacterRepositoryType.new(),
+		"account_repository": MemoryAccountRepositoryType.new(),
 		"connection": null,
 		"error": "",
 	}
@@ -83,6 +86,7 @@ func _open_postgres(required: bool) -> Dictionary:
 			"ok": true,
 			"mode": MODE_POSTGRES,
 			"repository": CharacterRepositoryType.new(connection),
+			"account_repository": AccountRepositoryType.new(connection),
 			"connection": connection,
 			"error": "",
 		}
@@ -93,6 +97,7 @@ func _open_postgres(required: bool) -> Dictionary:
 			"ok": false,
 			"mode": MODE_POSTGRES,
 			"repository": null,
+			"account_repository": null,
 			"connection": null,
 			"error": error_message,
 		}
