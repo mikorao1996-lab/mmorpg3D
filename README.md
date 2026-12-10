@@ -448,6 +448,89 @@ The server stores the progress. The client then comes back with the same
 identity and finds its level, experience, gold, and inventory where it left
 them, while a client with a foreign secret is rejected.
 
+## Load test
+
+The load test measures the server with bots that speak the protocol of the
+real client. Every bot is a headless Godot process with the production
+`ClientNet` inside, so a bot does the key exchange of X25519, sends the
+password of its character, receives the world snapshots of the zone, walks,
+attacks a mob, and works with the inventory. Every bot keeps its identity in
+its own directory of `user://`, so the bots of a run never overwrite the
+identity of each other.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/run_load_test.ps1 -BotCount 50
+```
+
+The script starts the server through `tools/run_server.ps1` in the mode
+`memory`, starts the bots with a pause between them, waits until every bot
+is in the world, and then lets all of them play at the same time. The run of
+50 bots takes about four minutes on a machine of 2026: about two and a half
+minutes of logins and half a minute of load. The numbers of the run go into
+`logs/load_test/<date and time>/`:
+
+| File | What is in it |
+|---|---|
+| `summary.md` | the table of the numbers of the run |
+| `summary.json` | the same numbers for a tool |
+| `server.log` | the log of the server, with the refusals and the errors |
+| `server_metrics.csv` | the CPU and the memory of the server, every second |
+| `ccu_timeline.csv` | the number of the bots in the world, every second |
+| `reports/bot_*.json` | the report of every bot |
+| `bots/bot_*.log` | the log of every bot |
+
+The parameters are `-BotCount` (50 by default), `-Port`, `-Address`,
+`-DurationSeconds` (30), `-ConnectTimeoutSeconds` (300),
+`-StaggerMilliseconds` (3000), `-DatabaseMode` (`memory`), and
+`-GodotPath`.
+
+### The measured run
+
+The numbers below come from a run of 50 bots on Godot 4.7.2 on Windows
+(28 logical processors, 16 GB of memory), with the server in the mode
+`memory`:
+
+| Metric | Value |
+|---|---|
+| Bots requested | 50 |
+| Bots logged in | 50 |
+| Peak CCU in the load | 50 |
+| Login phase | 152 s |
+| Handshake, median / p95 / max | 3230 / 3881 / 3899 ms |
+| Key exchange, median | 578 ms |
+| Hello, median | 2138 ms |
+| Snapshots per bot | 9.73 Hz |
+| Snapshot size, mean / max | 1949 / 6144 bytes |
+| Snapshot traffic of the run | 948 KB/s |
+| Events per bot | 0.74 Hz |
+| Movement intents of the run | 7298 |
+| Attacks, accepted / rejected | 3 / 385 |
+| Snapshot rate, first 5 s / last 5 s | 10.2 / 10.02 Hz |
+| Server CPU, login phase | 86.4 % |
+| Server CPU, load phase, mean / peak | 17.4 % / 29.2 % |
+| Server memory, peak | 103 MB |
+| Rate limit events | 0 |
+| Handshake timeouts | 0 |
+
+Two numbers of the table are limits of the scenario and not of the load: the
+equipment requests were 0, because a fresh character carries no item, and the
+attacks were almost all refused, because the mobs stand outside the radius of
+interest of the spawn point.
+
+The load itself is cheap: 50 clients in the world cost the server about a
+sixth of a core and about 100 MB, and the rate of the snapshots does not fall
+over the time of the run. The expensive part is the login. The server hashes
+the password of the character with PBKDF2-HMAC-SHA256 (600 000 iterations,
+about 2.1 seconds) and runs three scalar multiplications of X25519 for the
+key exchange (about 146 ms each, about 440 ms for the handshake), and it does
+both in its own thread, so the logins are serialized.
+
+The pause between the starts of the bots is what makes the run possible. With
+the pause of 3 seconds every bot gets its turn and all 50 log in. Without the
+pause the server cannot answer 50 logins inside the handshake timeout of 10
+seconds: a run of 50 bots without the pause logged in 3 bots and lost 47 of
+them with a timeout.
+
 ## PostgreSQL driver spike
 
 The native extension in `native/postgres` is a synchronous `libpq` adapter.
