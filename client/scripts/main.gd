@@ -97,7 +97,11 @@ var _demo_kills: int = 0
 var _demo_mob_id: String = ""
 var _demo_killed_mob_ids: Array[String] = []
 var _demo_next_heal_at: float = 0.0
+var _demo_next_potion_at: float = 0.0
+var _demo_player_was_dead: bool = false
 var _demo_phase_started_at: float = 0.0
+## The state of the quest of the demo that the last snapshot carried.
+var _demo_quest_cache: Dictionary = {}
 
 const ORBIT_DRAG_THRESHOLD_PIXELS: float = 6.0
 const CLICK_MAX_PRESS_MSEC: int = 350
@@ -232,6 +236,7 @@ func _build_interface() -> void:
 	# The instances of the mobs are built from the same registry as on the
 	# server, so the manager finds the type of every mob of the zone.
 	_entity_views.set("mob_types_by_instance", _mob_types_by_instance)
+	_entity_views.set("_camera", _camera)
 	_player_views = _entity_views.get("player_views")
 	_mob_views = _entity_views.get("mob_views")
 	_npc_views = _entity_views.get("npc_views")
@@ -832,7 +837,7 @@ func _set_mob_pose(mob_id: String) -> void:
 ## server reported for it.
 func _update_nameplates() -> void:
 	if _entity_views != null:
-		_entity_views.call("update_nameplates", _player_health_states)
+		_entity_views.call("update_nameplates", _player_health_states, _local_player_id)
 
 
 ## Toggles the inventory panel.
@@ -977,8 +982,11 @@ func _update_entity_nameplates() -> void:
 	_entity_views.call(
 		"update_entity_nameplates",
 		_mob_states,
+		_npc_states,
 		_quest_states,
 		_target_mob_id,
+		_local_position,
+		_camera,
 	)
 
 
@@ -1909,6 +1917,10 @@ func _advance_scripted_demo(delta: float) -> void:
 		_demo_log_line("FAILED the demo did not finish in time")
 		_demo_goto("done")
 		return
+	# The demo never acts for a dead character: the player waits for the
+	# respawn of the server and the demo continues afterwards.
+	if _demo_wait_for_respawn():
+		return
 	match _demo_step:
 		"":
 			_demo_goto("wait_world")
@@ -1954,13 +1966,25 @@ func _advance_scripted_demo(delta: float) -> void:
 			if not _demo_press_quest_button(quest_id):
 				return
 			_demo_quest_id = quest_id
+			_demo_quest_cache = _demo_quest_state_from_dialogue(quest_id)
 			_demo_log_line("QUEST_ACCEPTED quest=%s" % quest_id)
 			_demo_goto("goto_mob")
 		"goto_mob":
+			if _demo_kills >= _demo_objective_count():
+				# The demo has defeated enough mobs, and it waits for the count of
+				# the server before it hands the quest in.
+				if _demo_objective_progress() >= _demo_objective_count():
+					_demo_log_line("OBJECTIVE_DONE progress=%d" % _demo_objective_progress())
+					_demo_goto("goto_npc_turnin")
+				return
 			var target_mob_id: String = _demo_target_mob_id()
 			if target_mob_id.is_empty():
 				# The quest of the snapshot or the mob of the objective is
 				# not known yet, so the demo waits for the next snapshot.
+				if _demo_objective_progress() >= _demo_objective_count():
+					_demo_log_line("OBJECTIVE_DONE progress=%d" % _demo_objective_progress())
+					_demo_goto("goto_npc_turnin")
+					return
 				if _demo_elapsed - _demo_phase_started_at > DEMO_PHASE_TIMEOUT:
 					_demo_log_line("FAILED no mob of the objective is left")
 					_demo_goto("done")
@@ -1971,29 +1995,41 @@ func _advance_scripted_demo(delta: float) -> void:
 			_demo_goto("fight")
 		"fight":
 			_demo_heal_if_needed()
+			_demo_drink_if_needed()
 			var mob_state: Dictionary = _mob_states.get(_demo_mob_id, {})
 			if mob_state.is_empty():
 				_demo_goto("goto_mob")
 				return
 			if float(mob_state.get("health", 0.0)) > 0.0:
 				return
-			_demo_killed_mob_ids.append(_demo_mob_id)
-			_demo_kills += 1
-			_demo_log_line("MOB_DEAD mob=%s kills=%d" % [_demo_mob_id, _demo_kills])
+			if not _demo_killed_mob_ids.has(_demo_mob_id):
+				_demo_killed_mob_ids.append(_demo_mob_id)
+				_demo_kills += 1
+				# The mob leaves its loot on the ground, so the demo picks it up
+				# and can drink a potion later.
+				_request_nearest_loot()
+				_demo_log_line("MOB_DEAD mob=%s kills=%d" % [_demo_mob_id, _demo_kills])
 			_demo_goto("wait_respawn")
 		"wait_respawn":
 			_demo_heal_if_needed()
-			var mob_state: Dictionary = _mob_states.get(_demo_mob_id, {})
-			if mob_state.is_empty():
-				_demo_goto("goto_mob")
-				return
-			if float(mob_state.get("health", 0.0)) <= 0.0:
-				return
-			_demo_log_line("MOB_RESPAWNED mob=%s" % _demo_mob_id)
-			if _demo_kills >= _demo_objective_count():
+			_demo_drink_if_needed()
+			# The progress of the quest comes from the server, so the demo knows
+			# how many defeats the quest counts even when the player died in the
+			# middle of the fight and the demo missed the moment of the defeat.
+			if _demo_objective_progress() >= _demo_objective_count():
+				_demo_log_line("OBJECTIVE_DONE progress=%d" % _demo_objective_progress())
 				_demo_goto("goto_npc_turnin")
 				return
-			_demo_goto("goto_mob")
+			if _demo_kills >= _demo_objective_count():
+				# The server counts the defeats a little later than the demo does,
+				# so the demo waits for the count of the server.
+				_demo_log_line("WAITING the count of the server")
+				return
+			var mob_state: Dictionary = _mob_states.get(_demo_mob_id, {})
+			if not mob_state.is_empty():
+				if float(mob_state.get("health", 0.0)) > 0.0:
+					_demo_log_line("MOB_RESPAWNED mob=%s" % _demo_mob_id)
+				_demo_goto("goto_mob")
 		"goto_npc_turnin":
 			if not _npc_states.has(DEMO_NPC_ID):
 				_demo_goto("done")
@@ -2036,6 +2072,47 @@ func _advance_scripted_demo(delta: float) -> void:
 			return
 
 
+## Waits while the character of the demo is dead.
+##
+## The mobs of the zone can reach the player, so the demo waits for the
+## respawn of the server instead of playing for a dead character.
+func _demo_wait_for_respawn() -> bool:
+	var health: float = _local_player_health()
+	if health <= 0.0:
+		if not _demo_player_was_dead:
+			_demo_player_was_dead = true
+			_demo_log_line("PLAYER_DEAD")
+		return true
+	if _demo_player_was_dead:
+		_demo_player_was_dead = false
+		_demo_log_line("PLAYER_RESPAWNED")
+		# The wait for the respawn is not a part of the step, so the step
+		# starts again with the time it has left.
+		_demo_phase_started_at = _demo_elapsed
+	return false
+
+
+## Drinks a potion when the health of the player runs low.
+##
+## The mobs of the zone leave potions on the ground, so the demo picks the
+## loot up and drinks a potion when the mobs hurt it too much.
+func _demo_drink_if_needed() -> void:
+	if _demo_elapsed < _demo_next_potion_at:
+		return
+	var health: float = _local_player_health()
+	if health <= 0.0 or health >= 60.0:
+		return
+	for slot: Dictionary in _inventory_state:
+		if str(slot.get("item_id", "")) != "minor_potion":
+			continue
+		var use_error: Error = _client_net.request_use_item("minor_potion")
+		if use_error != OK:
+			return
+		_demo_next_potion_at = _demo_elapsed + 2.0
+		_demo_log_line("POTION")
+		return
+
+
 ## Starts a step of the demo.
 ##
 ## The moment of the step is remembered, so a step that waits for the server
@@ -2056,7 +2133,7 @@ func _demo_heal_if_needed() -> void:
 	if _demo_elapsed < _demo_next_heal_at:
 		return
 	var health: float = _local_player_health()
-	if health <= 0.0 or health >= 60.0:
+	if health <= 0.0 or health >= 70.0:
 		return
 	var target: String = _demo_mob_id
 	if target.is_empty():
@@ -2080,15 +2157,41 @@ func _local_player_health() -> float:
 
 
 ## Returns the quest of the dialogue that the player can take right now.
+##
+## The demo fights the mobs of the zone, so it takes a quest that asks for
+## the defeat of a kind of mob that is in the zone. A quest of another kind
+## is only taken when there is no other quest.
 func _demo_available_quest_id() -> String:
 	var entries: Array = npc_dialog_panel.call("quest_entries")
+	var fallback: String = ""
 	for entry: Variant in entries:
 		if not entry is Dictionary:
 			continue
 		var quest_entry: Dictionary = entry
-		if str(quest_entry.get("status", "")) == "available":
-			return str(quest_entry.get("quest_id", ""))
-	return ""
+		if str(quest_entry.get("status", "")) != "available":
+			continue
+		var quest_id: String = str(quest_entry.get("quest_id", ""))
+		# The demo fights the mobs of the zone, so it takes a quest that asks
+		# for the defeat of a kind of mob.
+		if str(quest_entry.get("objective_type", "")) != "kill":
+			continue
+		if fallback.is_empty():
+			fallback = quest_id
+		var target_type: String = str(quest_entry.get("objective_target", ""))
+		if _demo_mob_type_in_zone(target_type):
+			return quest_id
+	return fallback
+
+
+## Reports whether a kind of mob is in the zone of the demo.
+##
+## The mobs of the last snapshot are the mobs of the zone, so the demo takes
+## a quest about one of them.
+func _demo_mob_type_in_zone(mob_type: String) -> bool:
+	for mob_id: String in _mob_states:
+		if str(_mob_types_by_instance.get(mob_id, "")) == mob_type:
+			return true
+	return false
 
 
 ## Presses the button of a quest of the dialogue.
@@ -2116,18 +2219,47 @@ func _demo_press_quest_button(quest_id: String) -> bool:
 
 
 ## Returns the state of the quest of the demo from the last snapshot.
+##
+## The state is kept, so the demo knows the objective of the quest even when
+## a snapshot does not carry the quest yet.
 func _demo_quest_entry() -> Dictionary:
 	for entry: Variant in _quest_states:
 		if not entry is Array or (entry as Array).size() < 7:
 			continue
 		if str((entry as Array)[0]) != _demo_quest_id:
 			continue
-		return {
+		var state: Dictionary = {
 			"status": str((entry as Array)[1]),
 			"progress": int((entry as Array)[2]),
 			"count": int((entry as Array)[3]),
 			"objective_type": str((entry as Array)[5]),
 			"objective_target": str((entry as Array)[6]),
+		}
+		_demo_quest_cache = state
+		return state
+	if _demo_quest_cache.is_empty():
+		return {}
+	return _demo_quest_cache.duplicate()
+
+
+## Returns the state of a quest of the dialogue of the NPC.
+##
+## The state comes from the dialogue, so the demo knows the objective of the
+## quest before the next snapshot carries it.
+func _demo_quest_state_from_dialogue(quest_id: String) -> Dictionary:
+	var entries: Array = npc_dialog_panel.call("quest_entries")
+	for entry: Variant in entries:
+		if not entry is Dictionary:
+			continue
+		var quest_entry: Dictionary = entry
+		if str(quest_entry.get("quest_id", "")) != quest_id:
+			continue
+		return {
+			"status": str(quest_entry.get("status", "")),
+			"progress": int(quest_entry.get("progress", 0)),
+			"count": maxi(int(quest_entry.get("objective_count", 1)), 1),
+			"objective_type": str(quest_entry.get("objective_type", "")),
+			"objective_target": str(quest_entry.get("objective_target", "")),
 		}
 	return {}
 
@@ -2138,7 +2270,22 @@ func _demo_objective_count() -> int:
 	return maxi(int(entry.get("count", 1)), 1)
 
 
+## Returns how many mobs of the objective the quest of the demo counts.
+##
+## The number comes from the server, so the demo keeps the right count even
+## when the player dies in the middle of a fight and the demo misses the
+## moment of the defeat of a mob.
+func _demo_objective_progress() -> int:
+	var entry: Dictionary = _demo_quest_entry()
+	return maxi(int(entry.get("progress", 0)), 0)
+
+
 ## Returns the mob the demo has to defeat next.
+##
+## A mob that was defeated comes back after the respawn, so the demo does
+## not keep a list of the defeated mobs: the progress of the quest tells
+## the demo how many defeats are still needed, and the mob that is alive is
+## the next target.
 func _demo_target_mob_id() -> String:
 	var entry: Dictionary = _demo_quest_entry()
 	if entry.is_empty():
@@ -2146,15 +2293,18 @@ func _demo_target_mob_id() -> String:
 	if str(entry.get("objective_type", "")) != "kill":
 		return ""
 	var target_type: String = str(entry.get("objective_target", ""))
+	var fallback: String = ""
 	for mob_id: String in _mob_states:
-		if _demo_killed_mob_ids.has(mob_id):
-			continue
 		if str(_mob_types_by_instance.get(mob_id, "")) != target_type:
 			continue
 		if float(_mob_states[mob_id].get("health", 0.0)) <= 0.0:
 			continue
+		if _demo_killed_mob_ids.has(mob_id):
+			# The mob came back after the respawn, so it is a target again.
+			fallback = mob_id
+			continue
 		return mob_id
-	return ""
+	return fallback
 
 
 ## Writes a line of the demo into the log of the client.
