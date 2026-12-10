@@ -3,7 +3,9 @@ extends Node
 const PROJECT_LOGGER: GDScript = preload("res://shared/logging/project_logger.gd")
 const SimulationConfigType: GDScript = preload("res://shared/data/simulation_config.gd")
 const GameDataRegistryType: GDScript = preload("res://shared/data/game_data_registry.gd")
-const DatabaseBootstrapType: GDScript = preload("res://server/db/database_bootstrap.gd")
+const ProtocolConstantsType: GDScript = preload("res://shared/protocol/protocol_constants.gd")
+const CharacterStorageType: GDScript = preload("res://server/db/character_storage.gd")
+const ConnectionOptionsType: GDScript = preload("res://shared/net/connection_options.gd")
 const CharacterSessionServiceType: GDScript = preload("res://server/systems/character_session_service.gd")
 
 var server_listener: RefCounted
@@ -33,16 +35,20 @@ func _ready() -> void:
 		get_tree().quit(2)
 		return
 
-	var database_result: Dictionary = DatabaseBootstrapType.new().connect_and_migrate()
-	if not bool(database_result.get("ok", false)):
+	# The storage decides where the characters live. Without PostgreSQL the
+	# server falls back to the in-memory repository, so it starts on a machine
+	# that has no database.
+	var storage_result: Dictionary = CharacterStorageType.new().open(
+		CharacterStorageType.resolve_mode(),
+	)
+	if not bool(storage_result.get("ok", false)):
 		PROJECT_LOGGER.log_error(
 			"Server database initialization failed: %s"
-			% str(database_result.get("error", "Unknown database error.")),
+			% str(storage_result.get("error", "Unknown database error.")),
 		)
 		get_tree().quit(2)
 		return
-	database_connection = database_result["connection"]
-	PROJECT_LOGGER.log_info("PostgreSQL connection and migrations are ready")
+	database_connection = storage_result.get("connection", null)
 
 	PROJECT_LOGGER.log_info("Server bootstrap initialized")
 	server_listener = load("res://server/net/server_listener.gd").new()
@@ -50,8 +56,8 @@ func _ready() -> void:
 		simulation_config,
 		game_data_registry,
 	)
-	character_service = CharacterSessionServiceType.from_connection(
-		database_connection,
+	character_service = CharacterSessionServiceType.from_repository(
+		storage_result["repository"],
 		str((simulation_config["zone_ids"] as Array)[0]),
 		str(simulation_config.get("player_class_id", "warrior")),
 		Vector3.ZERO,
@@ -75,7 +81,12 @@ func _ready() -> void:
 	server_listener.trade_requested.connect(_on_trade_requested)
 	server_listener.chat_requested.connect(_on_chat_requested)
 	server_listener.party_requested.connect(_on_party_requested)
-	if not server_listener.start():
+	# The listener takes the port of the command line or of the environment, so
+	# a second server can run next to the first one.
+	var server_port: int = ConnectionOptionsType.resolve_port(
+		ProtocolConstantsType.SERVER_PORT,
+	)
+	if not server_listener.start(server_port):
 		get_tree().quit(2)
 
 
@@ -105,6 +116,10 @@ func _on_movement_intent(peer_id: int, input_direction: Vector2) -> void:
 func _on_zone_transfer_requested(peer_id: int, zone_id: String) -> void:
 	var accepted: bool = server_world.move_player_to_zone(peer_id, zone_id)
 	var reason: String = "" if accepted else "unknown_zone"
+	PROJECT_LOGGER.log_info(
+		"Peer %d moved to the zone %s (accepted: %s)"
+		% [peer_id, zone_id, str(accepted)]
+	)
 	server_listener.send_zone_transfer_result(peer_id, zone_id, accepted, reason)
 	if not accepted:
 		push_warning("Rejected transfer for peer %d to unknown zone %s" % [peer_id, zone_id])
@@ -186,6 +201,7 @@ func _on_player_authorized(
 
 func _on_player_disconnected(peer_id: int) -> void:
 	# The peer that left the zone is no longer a valid recipient.
+	PROJECT_LOGGER.log_info("Peer %d left the server" % peer_id)
 	_save_character(peer_id)
 	_character_ids.erase(peer_id)
 	_send_system_message("chat_system_player_left", peer_id, peer_id)

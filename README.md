@@ -8,6 +8,11 @@ Godot 4 MMORPG vertical-slice project.
 - Windows for the editor/client
 - Linux for the server target; Docker is optional
 
+The server and the client run without anything else: the server falls back to
+the in-memory repository when PostgreSQL is not there. The full stack asks for
+more, and the list of it is at the end of
+[Running the server and the client](#running-the-server-and-the-client).
+
 ## Project documents
 
 - [docs/plan.md](./docs/plan.md) — roadmap, current state, and the handoff for the next session
@@ -35,37 +40,148 @@ retargeted and combined with the model first. The [Universal Base Characters](ht
 and [Universal Animation Library](https://quaternius.com/packs/universalanimationlibrary.html)
 are CC0.
 
-## Headless server
+## Running the server and the client
 
-The server requires `MMORPG3D_DB_HOST`, `MMORPG3D_DB_PORT`,
-`MMORPG3D_DB_NAME`, and `MMORPG3D_DB_USER` in its environment; password is
-optional for local trust-authenticated test clusters. PostgreSQL connectivity
-and migrations are checked before ENet starts. Missing configuration, an
-unavailable database, or a migration error exits the server with code `2`.
+Two scripts start the two sides of the game. They take the port and the address
+as parameters, so a server can run next to another one and a client can join a
+server on another machine:
 
 ```powershell
-godot --headless --path D:\Dev\mmorpg3D --scene res://server/main/server_main.tscn
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/run_server.ps1 -Port 7788 -DatabaseMode auto
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/run_client.ps1 -Address 127.0.0.1 -Port 7788
 ```
 
-The server listens on UDP port `7788` and authoritatively simulates player movement.
+The scripts find Godot themselves: they take the executable of `GODOT_BIN`,
+then the `godot` command of the `PATH`, then the first Godot 4.7 executable
+of `D:\Dev`. The `-GodotPath` parameter names the executable directly. The
+server writes its log to `server.log`, the client to `client.log`, next to
+the project.
+
+The same values are readable without the scripts, so a deployment can start
+the processes itself:
+
+| Value | Command line | Environment | Default |
+|---|---|---|---|
+| Port of the server | `--server-port=7788` | `MMORPG3D_SERVER_PORT` | `7788` |
+| Address of the server (client only) | `--server-address=127.0.0.1` | `MMORPG3D_SERVER_ADDRESS` | `127.0.0.1` |
+| Storage of the characters (server only) | `--db-mode=auto` | `MMORPG3D_DB_MODE` | `auto` |
+
+The command line wins over the environment, and the environment wins over the
+values of `resources/data/simulation.json`. The arguments of Godot after the
+separator belong to the project, so they are written after `--`:
+
+```powershell
+godot --headless --path D:\Dev\mmorpg3D --scene res://server/main/server_main.tscn -- --server-port=7799 --db-mode=memory
+```
+
+### Database modes
+
+The server keeps the characters in PostgreSQL or in the memory of the process.
+The mode `--db-mode=` decides which one is used:
+
+- `auto` (the default) asks for PostgreSQL and falls back to the in-memory
+  repository when the native driver or the database is not there. The server
+  writes a warning with the reason of the fallback into the log and starts
+  anyway, so a machine without a database can still run the game.
+- `postgres` asks for PostgreSQL and stops the server with the code `2` when
+  it is not there. Use it for a deployment that must not lose a character.
+- `memory` keeps the characters in the memory of the server process. The
+  progress of a character is gone when the server stops, and every client
+  starts a new character.
+
+The in-memory repository follows the same contract as the PostgreSQL one
+(`server/db/memory_character_repository.gd` against
+`server/db/character_repository.gd`), so the gameplay does not change with
+the mode.
+
+### PostgreSQL
+
+The PostgreSQL path needs four environment variables: `MMORPG3D_DB_HOST`,
+`MMORPG3D_DB_PORT`, `MMORPG3D_DB_NAME`, and `MMORPG3D_DB_USER`. The
+password `MMORPG3D_DB_PASSWORD` is optional for a local cluster that trusts
+the connection. The server connects and applies the migrations before ENet
+starts, and a missing configuration, an unavailable database, or a migration
+error exits the server with the code `2`.
+
+### Typical errors
+
+- **`Server database initialization failed: Required environment variable
+  MMORPG3D_DB_HOST is not set.`** — the mode `postgres` asks for a database
+  that is not configured. Set the four variables, or use the mode `auto` or
+  `memory`.
+- **`PostgreSQL is not available (...); the server uses the in-memory
+  repository`** — a warning, not an error: the server fell back to the memory.
+  The characters of this run are gone when the server stops.
+- **`PostgreSQL GDExtension is not loaded.`** — the native library is
+  missing. The server falls back to the memory in the mode `auto`; see
+  [PostgreSQL driver spike](#postgresql-driver-spike) for the build of the
+  library.
+- **`Failed to start ENet server: 5`** — the port is taken. Another server
+  listens on it: choose another port with `-Port`.
+- **`Rejected protocol mismatch`** — the client and the server run a
+  different build of the project. Start both from the same directory.
+- **`The character already exists` / `character_in_use`** — two clients use
+  the same character. The client of the second one has to start a new
+  character, or the file `user://character_identity.json` of the client has to
+  be removed.
+
+### The check of a live server
+
+The scenario `tests/integration/live_server_client_probe.gd` connects to a
+server that runs in another process. It uses the production `ClientNet`, so
+the client side of the check is the code that the windowed client runs. The
+scenario connects, reads the handshake, waits for a world snapshot, asks the
+server for another zone, and waits for the snapshot of that zone:
+
+```powershell
+godot --headless --path D:\Dev\mmorpg3D --script res://tests/integration/live_server_client_probe.gd -- --server-address=127.0.0.1 --server-port=7788
+```
+
+The run ends with `LIVE_PROBE_OK` and the code `0` when the handshake, the
+snapshot, and the zone transfer worked; otherwise it ends with
+`LIVE_PROBE_FAILED` and the code `1`.
+
+A client with a window joins the same server and shows the world of the zone
+and the state of the character:
+
+![The client of the project against a running server](./docs/images/client-live-server.png)
+
+### The full stack
+
+The server and the client run with Godot alone. The full stack asks for more,
+and every part of it is a separate tool:
+
+| Part | What for | What to install |
+|---|---|---|
+| Godot 4.7 | the editor, the client, and the server | the official build of Godot 4.7 or newer |
+| PostgreSQL | the characters of a deployment | a PostgreSQL server (the client needs the development files of the same version) |
+| The native driver | the connection to PostgreSQL | the `template_release` libraries of `native/postgres`, the `libpq` of the PostgreSQL installation, and the toolchain below |
+| The toolchain | the build of the native driver | Visual Studio C++ Build Tools on Windows, a C++ compiler, Python with SCons, and `pkg-config` with `libpq-dev` on Linux |
+| Git | the history and the submodules | Git, and `git submodule update --init --recursive` for `native/godot-cpp` |
+
+The build of the native driver is described in
+[PostgreSQL driver spike](#postgresql-driver-spike). The driver is optional:
+without it the server keeps the characters in the memory and writes that into
+the log.
 
 ## Multiplayer sandbox
 
 Start the headless server in one terminal:
 
 ```powershell
-godot --headless --path D:\Dev\mmorpg3D --scene res://server/main/server_main.tscn
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/run_server.ps1 -Port 7788 -DatabaseMode auto
 ```
 
 Then launch the project twice (for example, in two terminals):
 
 ```powershell
-godot --path D:\Dev\mmorpg3D
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/run_client.ps1 -Address 127.0.0.1 -Port 7788
 ```
 
-Both clients connect to `127.0.0.1:7788`. The address and port come from
-`resources/data/simulation.json`; set `MMORPG3D_SERVER_ADDRESS` and
-`MMORPG3D_SERVER_PORT` to join a server on another machine without a rebuild.
+Both clients connect to `127.0.0.1:7788`. The address and the port come
+from the command line, then from the environment, then from
+`resources/data/simulation.json`; see
+[Running the server and the client](#running-the-server-and-the-client).
 The character is driven by the mouse: **left click** walks to a point of the
 terrain, talks to an NPC, or picks up the loot; **double click** or **right
 click** an enemy starts the auto attack and the character walks into range by

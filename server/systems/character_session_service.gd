@@ -64,6 +64,26 @@ static func from_connection(
 	)
 
 
+## Builds a service on top of an already built repository.
+##
+## The repository carries the characters, so the service does not care whether
+## they live in PostgreSQL or in the memory of the server.
+static func from_repository(
+	repository: RefCounted,
+	default_zone_id: String = DEFAULT_ZONE_ID,
+	default_class_id: String = DEFAULT_CLASS_ID,
+	default_position: Vector3 = Vector3.ZERO,
+	default_gold: int = 0,
+) -> CharacterSessionService:
+	return CharacterSessionService.new(
+		repository,
+		default_zone_id,
+		default_class_id,
+		default_position,
+		default_gold,
+	)
+
+
 ## Resolves the identity of a handshake.
 ##
 ## `character_id` is empty for a first connection: the service then creates a

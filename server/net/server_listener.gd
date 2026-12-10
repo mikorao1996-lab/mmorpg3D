@@ -25,6 +25,7 @@ signal party_requested(peer_id: int, action: String, target_peer_id: int)
 
 const ProtocolConstantsType: GDScript = preload("res://shared/protocol/protocol_constants.gd")
 const PacketCodecType: GDScript = preload("res://shared/protocol/packet_codec.gd")
+const PROJECT_LOGGER: GDScript = preload("res://shared/logging/project_logger.gd")
 
 var peer: ENetMultiplayerPeer
 var sessions: Dictionary = {}
@@ -190,6 +191,10 @@ func handle_hello(session: RefCounted, peer_id: int, payload: Dictionary) -> voi
 	var character_name: String = str(authentication.get("character_name", requested_name))
 	if not character_name.is_empty():
 		session.player_name = character_name
+	PROJECT_LOGGER.log_info(
+		"Peer %d authenticated as %s (character %s)"
+		% [peer_id, session.player_name, character_id]
+	)
 	player_named.emit(peer_id, session.player_name)
 	player_authorized.emit(
 		peer_id,
@@ -243,6 +248,9 @@ func handle_zone_transfer(session: RefCounted, peer_id: int, payload: Dictionary
 	if zone_id_value is not String or zone_id_value.strip_edges().is_empty():
 		push_warning("Rejected malformed zone transfer from peer %d" % peer_id)
 		return
+	PROJECT_LOGGER.log_info(
+		"Peer %d asked for the zone %s" % [peer_id, str(zone_id_value)]
+	)
 	zone_transfer_requested.emit(peer_id, zone_id_value)
 
 

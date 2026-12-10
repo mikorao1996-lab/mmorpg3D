@@ -12,6 +12,7 @@ const EntityViewManagerType: GDScript = preload("res://client/scripts/entity_vie
 const HudControllerType: GDScript = preload("res://client/scripts/hud_controller.gd")
 const EntityVisualEffectsType: GDScript = preload("res://client/scripts/entity_visual_effects.gd")
 const MouseNavigationType: GDScript = preload("res://client/scripts/mouse_navigation.gd")
+const ConnectionOptionsType: GDScript = preload("res://shared/net/connection_options.gd")
 
 @onready var status_label: Label = $StatusCanvas/StatusPanel/StatusLabel
 @onready var hint_label: Label = $StatusCanvas/HintLabel
@@ -272,8 +273,12 @@ func _terrain_position(position: Vector3) -> Vector3:
 	return Vector3(position.x, _ground_height(position.x, position.z), position.z)
 
 
-## Resolves the server address from the simulation config, with an environment
-## override so a client can join a server on another machine.
+## Resolves the server address, so a client can join a server on another
+## machine.
+##
+## The command line wins over the environment, and the environment wins over
+## the address of the simulation config. The default is the loopback address,
+## so a client without any setting talks to the server of the same machine.
 func _resolve_server_address() -> String:
 	var configured_address: String = str(
 		_simulation_config.get(
@@ -281,24 +286,19 @@ func _resolve_server_address() -> String:
 			ProtocolConstantsType.DEFAULT_SERVER_ADDRESS,
 		)
 	)
-	var environment_address: String = OS.get_environment("MMORPG3D_SERVER_ADDRESS")
-	if not environment_address.strip_edges().is_empty():
-		return environment_address.strip_edges()
-	return configured_address
+	return ConnectionOptionsType.resolve_address(configured_address)
 
 
-## Resolves the server port from the simulation config, with an environment
-## override for non-default deployments.
+## Resolves the server port, so a client can join a server that listens
+## somewhere else.
+##
+## The order of the sources is the same as the address: the command line, the
+## environment, and the port of the simulation config.
 func _resolve_server_port() -> int:
 	var configured_port: int = int(
 		_simulation_config.get("server_port", ProtocolConstantsType.SERVER_PORT)
 	)
-	var environment_port: String = OS.get_environment("MMORPG3D_SERVER_PORT")
-	if environment_port.strip_edges().is_valid_int():
-		var parsed_port: int = environment_port.strip_edges().to_int()
-		if parsed_port > 0 and parsed_port <= 65535:
-			return parsed_port
-	return configured_port
+	return ConnectionOptionsType.resolve_port(configured_port)
 
 
 func _physics_process(delta: float) -> void:

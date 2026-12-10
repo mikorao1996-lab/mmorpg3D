@@ -564,3 +564,110 @@ Integration (девятый сценарий, `tests/integration/auth_loopback.g
 - Секрет можно отозвать без потери персонажа; двух одновременных сессий одного персонажа быть не может.
 - Существующий персонаж получает пароль setup-шагом, его прогресс, токен и идентичность сохраняются.
 - Все существующие 8 интеграционных сценариев остаются зелёными (c переключением на SecureChannel в setup-фазе или с opt-out через env).
+
+## Актуализация 2026-12-10: запуск сервера и клиента
+
+Появился предсказуемый запуск обеих сторон: сервер поднимается без внешних
+установок, клиент умеет получать адрес и порт из командной строки и из
+окружения, а связка доказана живым прогоном клиента против серверного
+процесса. Правки внесены прямо в рабочее дерево `D:\Dev\mmorpg3d`, коммита
+не было.
+
+### Что сделано
+
+- **Режим базы данных.** `server/db/character_storage.gd` выбирает хранилище
+  персонажей: `postgres`, `memory` или `auto` (по умолчанию). Режим берётся
+  из `--db-mode=` или из `MMORPG3D_DB_MODE`. В режиме `auto` сервер
+  пробует PostgreSQL, а при недоступности драйвера или базы пишет в лог
+  предупреждение с причиной и продолжает работу на in-memory репозитории
+  вместо падения.
+- **In-memory репозиторий сервера.** `server/db/memory_character_repository.gd`
+  повторяет контракт `server/db/character_repository.gd` (create/save/load,
+  `ok`/`found`/`character`), по образцу
+  `tests/support/in_memory_character_repository.gd`. Персонажи живут только
+  в памяти процесса.
+- **Сервис сессий.** `CharacterSessionService.from_repository()` принимает
+  готовый репозиторий, поэтому один и тот же сервис работает с обоими
+  хранилищами.
+- **Порт сервера.** `server/main/server_main.gd` берёт порт из
+  `--server-port=` или `MMORPG3D_SERVER_PORT`, по умолчанию 7788.
+- **Адрес и порт клиента.** `client/scripts/main.gd` берёт их из командной
+  строки (`--server-address=`, `--server-port=`), затем из окружения
+  (`MMORPG3D_SERVER_ADDRESS`, `MMORPG3D_SERVER_PORT`), затем из
+  `resources/data/simulation.json`. Приоритет и разбор — в общем модуле
+  `shared/net/connection_options.gd`.
+- **Скрипты запуска.** `tools/run_server.ps1` (параметры `-Port`,
+  `-DatabaseMode`, `-GodotPath`, `-LogPath`) и `tools/run_client.ps1`
+  (`-Address`, `-Port`, `-GodotPath`, `-Headless`, `-LogPath`). Оба
+  находят Godot: `GODOT_BIN`, затем `godot` в `PATH`, затем первый
+  Godot 4.7 в `D:\Dev`.
+- **Headless-сценарий живой связки.**
+  `tests/integration/live_server_client_probe.gd` подключается к серверу в
+  другом процессе боевым клиентом `ClientNet`, проходит handshake, ждёт
+  снапшот зоны, запрашивает переход в `dungeon` и ждёт снапшот новой зоны.
+- **Логи сервера.** Рукопожатие, уход в другую зону и отключение пишутся в
+  лог, поэтому доказательство читается с обеих сторон.
+- **Документация.** Раздел «Running the server and the client» в `README.md`:
+  точные команды, порты, режимы базы данных, типичные ошибки и список того,
+  что нужно установить для полного стека. Раздел выбран в `README.md`, а не
+  в `docs/`, потому что запуск — это то, что читают первым делом, а
+  `docs/` держит проектные документы (протокол, реестры, архитектура, план).
+
+### Доказательство живой связки
+
+Сервер поднят отдельным процессом (`godot --headless --path D:\Dev\mmorpg3d
+--scene res://server/main/server_main.tscn`, режим `memory`, порт 7788),
+затем headless-клиент подключился к нему по ENet.
+
+Сервер (`live_server.log`):
+
+```
+[INFO] Character storage: in-memory repository (the characters are gone with the server)
+[INFO] Server bootstrap initialized
+[INFO] ENet server listening on port 7788
+[INFO] Peer 2078962179 authenticated as Traveler-300 (character c4909837-91e0-406a-8de6-f1bcee2f59a0)
+[INFO] Peer 2078962179 asked for the zone dungeon
+[INFO] Peer 2078962179 moved to the zone dungeon (accepted: true)
+[INFO] Peer 2078962179 left the server
+```
+
+Клиент (`live_server_client_probe.gd`, код выхода 0):
+
+```
+LIVE_PROBE connecting to 127.0.0.1:7788
+LIVE_PROBE hello_accepted protocol=10 player_id=2078962179
+LIVE_PROBE snapshot zone=starter players=1 mobs=10 npcs=3
+LIVE_PROBE zone_transfer zone=dungeon accepted=true reason=
+LIVE_PROBE snapshot zone=dungeon players=1 mobs=4 npcs=0
+LIVE_PROBE snapshots=2 last_zone=dungeon player_id=2078962179
+LIVE_PROBE_OK
+```
+
+То есть: handshake прошёл (protocol=10, player_id получен), клиент получил
+снапшот зоны `starter` (1 игрок, 10 мобов, 3 NPC), игровое действие —
+переход в зону `dungeon` — принято сервером (`accepted: true`), и следом
+пришёл снапшот новой зоны (4 моба, 0 NPC — в подземелье NPC нет).
+
+Дополнительно поднят клиент с окном (`godot --path D:\Dev\mmorpg3d`) против
+того же живого сервера: в логе сервера появилась строка
+`Peer 9073153 authenticated as Traveler-905`, а в окне клиента — статус
+«Подключено: игрок 9073153», 100/100 HP и 100 золота.
+
+### Что осталось непроверенным
+
+- Визуальная проверка окна выполнена по одному кадру; интерактив (мышь,
+  переход между зонами из UI) вручную не проигрывался.
+- Путь с PostgreSQL на этой машине не проверен: сервера PostgreSQL здесь нет,
+  нативный драйвер в `template_release` не собран. Проверено только то, что
+  режим `postgres` корректно падает с кодом `2`, а `auto` корректно
+  откатывается в `memory` с предупреждением в логе.
+- Клиент с окном запускался на этой машине (Vulkan, AMD Radeon RX 580), но
+  отдельный headless-режим клиента (`tools/run_client.ps1 -Headless`) с
+  визуальной проверкой не проводился.
+- Нагрузка 50 одновременных игроков по-прежнему не измерялась.
+
+### Следующий шаг
+
+Собрать `template_release`-библиотеки `native/postgres` и добавить пресет
+экспорта headless-сервера: без этого сервер нельзя развернуть с живой базой.
+Задачу 5 (v11 SecureChannel) и Phase 6–7 этот шаг не блокирует.
