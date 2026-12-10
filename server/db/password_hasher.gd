@@ -15,6 +15,12 @@ extends RefCounted
 ##
 ## The hash is written as `pbkdf2_sha256$<iterations>$<hash>`, so the
 ## parameters of the hash travel with it.
+##
+## The arithmetic of the hash runs in the native module of the project when
+## it is there, and in the GDScript of the project otherwise. Both give the
+## same bytes, so the hashes of the database stay the same.
+
+const CryptoBackendType: GDScript = preload("res://server/crypto/crypto_backend.gd")
 
 const ALGORITHM_PBKDF2: String = "pbkdf2_sha256"
 const ALGORITHM_ARGON2ID: String = "argon2id"
@@ -108,76 +114,18 @@ static func verify_password(
 
 ## The PBKDF2 of RFC 2898 with HMAC-SHA256.
 ##
-## The bytes of the result are gathered in four words of 64 bits, so the loop
-## does not walk the bytes of the hash one by one.
+## The backend of the project runs the arithmetic in the native module when
+## it is there, and in the GDScript of the project otherwise. Both give the
+## same bytes.
 static func _pbkdf2_sha256(
 	password: PackedByteArray,
 	salt: PackedByteArray,
 	iterations: int,
 	key_length: int,
 ) -> PackedByteArray:
-	var output: PackedByteArray = PackedByteArray()
-	var block_index: int = 1
-	while output.size() < key_length:
-		output.append_array(_pbkdf2_block(password, salt, iterations, block_index))
-		block_index += 1
-	return output.slice(0, key_length)
-
-
-## The block of the PBKDF2 that belongs to a block index.
-static func _pbkdf2_block(
-	password: PackedByteArray,
-	salt: PackedByteArray,
-	iterations: int,
-	block_index: int,
-) -> PackedByteArray:
-	var block_input: PackedByteArray = salt.duplicate()
-	block_input.append((block_index >> 24) & 0xFF)
-	block_input.append((block_index >> 16) & 0xFF)
-	block_input.append((block_index >> 8) & 0xFF)
-	block_input.append(block_index & 0xFF)
-
-	# The context of the HMAC is built once for the block and reused for
-	# every iteration of the loop. A context for every iteration is the
-	# part of the loop that does not scale over the threads of the worker
-	# pool: the engine builds the context of the digest in its own memory
-	# every time, and the threads of the pool fight for that memory. The
-	# bytes of the digest are the bytes of the HMAC-SHA256 of the standard,
-	# and the unit checks hold a golden hash of the project, so the hash of
-	# a password does not change with this.
-	var context: HMACContext = HMACContext.new()
-	var u: PackedByteArray = _hmac(context, password, block_input)
-	var word0: int = u.decode_u64(0)
-	var word1: int = u.decode_u64(8)
-	var word2: int = u.decode_u64(16)
-	var word3: int = u.decode_u64(24)
-	for _iteration: int in range(iterations - 1):
-		u = _hmac(context, password, u)
-		word0 ^= u.decode_u64(0)
-		word1 ^= u.decode_u64(8)
-		word2 ^= u.decode_u64(16)
-		word3 ^= u.decode_u64(24)
-
-	var result: PackedByteArray = PackedByteArray()
-	result.resize(KEY_SIZE_BYTES)
-	result.encode_u64(0, word0)
-	result.encode_u64(8, word1)
-	result.encode_u64(16, word2)
-	result.encode_u64(24, word3)
-	return result
-
-
-## The HMAC-SHA256 of a message.
-##
-## The context of the engine does the work in its own code, so the hash of
-## a password can run in the threads of the worker pool of the server. The
-## context belongs to the block that uses it, and the block belongs to one
-## thread, so no thread shares a context with another one.
-static func _hmac(
-	context: HMACContext,
-	key: PackedByteArray,
-	message: PackedByteArray,
-) -> PackedByteArray:
-	context.start(HashingContext.HASH_SHA256, key)
-	context.update(message)
-	return context.finish()
+	return CryptoBackendType.pbkdf2_sha256(
+		password,
+		salt,
+		iterations,
+		key_length,
+	)

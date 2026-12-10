@@ -25,6 +25,11 @@ The UDP port of the ENet listener. The default is 7788.
 .PARAMETER DatabaseMode
 The storage of the characters: auto, postgres, or memory.
 
+.PARAMETER CryptoMode
+The arithmetic of the handshake: auto (the native module when it is there),
+native (the native module, the GDScript of the project when it is not there),
+or gdscript (the GDScript of the project).
+
 .PARAMETER GodotPath
 The Godot executable. The default is the GODOT_BIN environment variable, then
 the first Godot 4.7 executable that the script finds.
@@ -40,6 +45,8 @@ param(
     [int]$Port = 7788,
     [ValidateSet("auto", "postgres", "memory")]
     [string]$DatabaseMode = "auto",
+    [ValidateSet("auto", "native", "gdscript")]
+    [string]$CryptoMode = "auto",
     [string]$GodotPath = "",
     [string]$LogPath = ""
 )
@@ -93,8 +100,9 @@ $godotExecutable = Resolve-GodotPath -RequestedPath $GodotPath
 # client agree on the port and on the mode without a rebuild.
 $env:MMORPG3D_SERVER_PORT = "$Port"
 $env:MMORPG3D_DB_MODE = $DatabaseMode
+$env:MMORPG3D_CRYPTO_MODE = $CryptoMode
 
-Write-Host "Server: port $Port, database mode $DatabaseMode"
+Write-Host "Server: port $Port, database mode $DatabaseMode, crypto mode $CryptoMode"
 Write-Host "Godot:  $godotExecutable"
 Write-Host "Log:    $LogPath"
 

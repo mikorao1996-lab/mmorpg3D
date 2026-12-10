@@ -18,7 +18,7 @@ extends RefCounted
 ## of a hash and the ephemeral key of an exchange travel with the job.
 
 const PasswordHasherType: GDScript = preload("res://server/db/password_hasher.gd")
-const SecureChannelType: GDScript = preload("res://shared/protocol/secure_channel.gd")
+const CryptoBackendType: GDScript = preload("res://server/crypto/crypto_backend.gd")
 
 ## The kinds of the jobs.
 const KIND_VERIFY_PASSWORD: String = "verify_password"
@@ -126,7 +126,7 @@ static func _change_password(data: Dictionary) -> Dictionary:
 ## made by the caller in the thread of the server.
 static func _key_exchange(data: Dictionary) -> Dictionary:
 	var challenge: PackedByteArray = data.get("challenge", PackedByteArray())
-	var keys: Dictionary = SecureChannelType.derive_server_keys_with_ephemeral(
+	var keys: Dictionary = CryptoBackendType.derive_server_keys_with_ephemeral(
 		data.get("ephemeral_private_key", PackedByteArray()),
 		data.get("server_static_private_key", PackedByteArray()),
 		data.get("client_public_key", PackedByteArray()),
