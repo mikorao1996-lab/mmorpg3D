@@ -14,7 +14,7 @@ in the client. Every claim points at the file and the line that implements it.
 `shared/` holds the code both sides run. It must not reach into a client UI or a
 server session.
 
-- `shared/protocol/protocol_constants.gd` — the protocol version (10), the two
+- `shared/protocol/protocol_constants.gd` — the protocol version (11), the two
   protocol channels (`SNAPSHOT_CHANNEL` 0 and `EVENT_CHANNEL` 1 at
   `shared/protocol/protocol_constants.gd:5` and
   `shared/protocol/protocol_constants.gd:6`), the size limit of a packet
@@ -67,6 +67,17 @@ server session.
   `client/scripts/inventory_panel.gd`, `client/scripts/npc_dialog_panel.gd`,
   `client/scripts/quest_tracker_panel.gd`, `client/scripts/zone_panel.gd` —
   the interface, built in code.
+- `client/scripts/npc_greeting_tracker.gd` — the moment when an NPC greets
+  the player: the tracker watches the distance between the player and the
+  NPCs of the zone and returns the NPCs that greet the player now
+  (`client/scripts/npc_greeting_tracker.gd:24`).
+- `client/scripts/quest_progress_reporter.gd` — the changes of the quests of
+  the player: the reporter compares the quest states of the last snapshot with
+  the states of the new one and returns the messages of the changes
+  (`client/scripts/quest_progress_reporter.gd:30`).
+- `client/scripts/quest_log_panel.gd` — the log of the quests: the panel shows
+  the last events of the quests and only what the server reported
+  (`client/scripts/quest_log_panel.gd:25`).
 - `client/scenes/main.tscn` — the main scene of the project
   (`project.godot:18`).
 - `client/shaders/` — the shaders of the terrain, the water, the foliage, and
@@ -100,6 +111,14 @@ server session.
 - `server/crypto/crypto_jobs.gd` — the arithmetic of the handshake as data:
   the check and the hash of a password, the change of a password, and the
   derivation of the keys of the channel.
+- `server/crypto/crypto_backend.gd` — the choice of the backend of the
+  arithmetic. `prepare()` (`server/crypto/crypto_backend.gd:76`) reads the
+  mode once and loads the native module if it is asked for,
+  `resolve_mode_from()` (`server/crypto/crypto_backend.gd:125`) takes the mode
+  from the arguments of the command line first, from the environment variable
+  `MMORPG3D_CRYPTO_MODE` after them, and falls back to `auto`, and
+  `effective_mode()` (`server/crypto/crypto_backend.gd:184`) names the backend
+  that the arithmetic actually uses.
 - `server/world/server_world.gd` — the map from a peer to its zone, the chat,
   the party, and the router of every player request
   (`server/world/server_world.gd:18`, `server/world/server_world.gd:357`).
@@ -114,6 +133,16 @@ server session.
   stored character and the live player state
   (`server/systems/character_state_system.gd:25`,
   `server/systems/character_state_system.gd:92`).
+- `server/systems/mob_behavior_system.gd` — the behavior of the mobs of a
+  zone. `build_patrol_route()`
+  (`server/systems/mob_behavior_system.gd:48`) builds the route of the patrol
+  from the positions of the registry, `measure_route_radius()`
+  (`server/systems/mob_behavior_system.gd:63`) measures the radius of that
+  route, and `advance_mob()`
+  (`server/systems/mob_behavior_system.gd:75`) decides what the mob does on
+  one step of the simulation: the patrol, the aggro, the chase, the attack,
+  the death, and the leash that brings the mob home. The module reports the
+  attack and never changes the health of a player itself.
 - `server/systems/character_session_service.gd` — the identity of a
   character: the handshake, the session claim, and the save
   (`server/systems/character_session_service.gd:96`,
@@ -137,6 +166,19 @@ client loads the models as imported resources.
 `tools/capture_client_window.ps1` saves a picture of the window of the client.
 It is the visual check of the art pipeline: the picture shows the character of
 the model of the project.
+
+### native/crypto — the module of the cryptography
+
+`native/crypto/` is a GDExtension of C++ with the arithmetic of the handshake:
+the scalar multiplication of X25519 and the PBKDF2-HMAC-SHA256 of the hash of
+the password. The class `NativeCrypto` is registered in
+`native/crypto/src/register_types.cpp`, the implementation is in
+`native/crypto/src/x25519.cpp` and in `native/crypto/src/sha256.cpp`, and the
+build is described by `native/crypto/SConstruct` and driven by
+`native/crypto/build_all.ps1`. The library is loaded by
+`server/crypto/crypto_backend.gd:152`. The module gives the same bytes as the
+GDScript of the project, so the protocol of version 11 and the hashes in the
+database do not change.
 
 ### native/postgres — the database driver
 
@@ -201,7 +243,89 @@ The rule of the split: the repository and the scene stay in the main thread,
 the arithmetic goes to the pool. A thread of the pool never sees a
 repository, a node, or a session.
 
-## The path from an action to a snapshot
+### The backend of the arithmetic
+
+The pool of the threads does not change the arithmetic itself: it only decides
+where the arithmetic runs. The backend is chosen by
+`server/crypto/crypto_backend.gd` and it has three modes:
+
+| Mode | What it does |
+|---|---|
+| `auto` (the default) | takes the native module when it is on the disk, and the GDScript otherwise |
+| `native` | asks for the native module and falls back to the GDScript with an error in the log |
+| `gdscript` | always takes the GDScript of the project |
+
+The priority of the settings is: the argument of the command line first, then
+the variable of the environment `MMORPG3D_CRYPTO_MODE`, then the mode `auto`.
+The argument of the project (`-- --crypto-mode=...`) wins over the argument of
+the engine (`--crypto-mode=...`), because the arguments of the project belong
+to the program itself.
+
+The GDScript and the native module give the same bytes, so the mode changes
+the speed of the handshake and nothing else: the protocol of version 11, the
+cryptographic parameters, and the hashes in the database stay the same.
+
+The measured cost of one login on the machine of the project (28 logical
+processors, `tools/bench_login_scaling.gd`):
+
+| Backend | 1 thread | 6 threads | 12 threads |
+|---|---|---|---|
+| GDScript | 2210 ms per login, 0.45 logins/s | 548 ms per login, 1.83 logins/s | 1198 ms per login, 0.84 logins/s |
+| Native module | **564 ms per login, 1.77 logins/s** | **102 ms per login, 9.79 logins/s** | **53 ms per login, 18.99 logins/s** |
+
+The burst of 50 bots without a pause between the starts
+(`tools/run_load_test.ps1 -BotCount 50 -StaggerMilliseconds 0`) is the check
+that matters: the GDScript logged in 16 bots of 50 and lost 34 of them with a
+handshake timeout, the native module logged in 50 bots of 50 in 6.8 s without a
+lost bot. The pool of the threads stays in the code even with the native
+module: the pool is what keeps the main thread of the server free.
+
+The live PostgreSQL 18.1 costs about the same as the memory: the median of the
+login is 2635 ms in the mode `postgres` and 2619 ms in the mode `memory`, both
+modes logged in 50 bots of 50, and the CPU of the load was 17.6 % against
+16.3 %. The storage is not the bottleneck of the login.
+
+## The behavior of the mobs
+
+The mobs of a zone are not decoration. The zone advances them on every step of
+the simulation (`server/world/server_zone.gd:591`) and asks the behavior module
+what every mob does (`server/world/server_zone.gd:631`). The module is
+`server/systems/mob_behavior_system.gd`, and it is a pure function of the state
+of the mob, of its definition from the registry, and of the players of the
+zone:
+
+- **patrol** — the mob walks the route of its home. The route is built from
+  the positions of the registry of the kind of the mob
+  (`server/systems/mob_behavior_system.gd:48`), it holds up to three points,
+  and the patrol runs at 45 % of the speed of the mob and rests 2 seconds on a
+  point of the route;
+- **aggro** — the mob notices the nearest living player inside of the
+  `aggro_range` of its definition and keeps the player it already chases as
+  long as that player stays alive
+  (`server/systems/mob_behavior_system.gd:130`);
+- **chase** — the mob runs to the player;
+- **attack** — the mob hits the player when the player is in range. The module
+  reports the attack (`server/systems/mob_behavior_system.gd:173`) and the zone
+  applies the damage with the rules of the combat of the zone, so the behavior
+  does not replace the combat, it builds on it;
+- **death** — a mob without health is `dead` and does nothing until the zone
+  respawns it;
+- **respawn** — the zone returns the dead mob to its home after the
+  `respawn_seconds` of its kind (`server/world/server_zone.gd:602`) and the
+  behavior goes back to `idle`;
+- **leash** — the mob may leave its home by `aggro_range` times 1.75 plus the
+  radius of its route (`server/systems/mob_behavior_system.gd:118`), so a mob
+  that was pulled away comes home when the player escapes.
+
+The quest givers are the NPCs of the zone, and the client side of the work with
+them is three modules: `client/scripts/npc_greeting_tracker.gd` decides when an
+NPC greets the player, `client/scripts/quest_progress_reporter.gd` turns the
+difference of the quest states of two snapshots into the messages of the
+changes, and `client/scripts/quest_log_panel.gd` shows those messages. The
+tracker of the quests (`client/scripts/quest_tracker_panel.gd`) shows the state
+of the accepted quests, and the dialogue panel
+(`client/scripts/npc_dialog_panel.gd`) holds the quests of the NPC. The client
+never decides the state of a quest: it reports what the server sent.
 
 ### 1. Input
 
@@ -409,6 +533,12 @@ When it is stored: when the player disconnects
 (`server/main/server_main.gd:202`) and on a regular interval, every
 `character_autosave_interval_seconds` (`server/main/server_main.gd:106`).
 
+The cluster of the machine is PostgreSQL 18.1 (the service
+`postgresql-X64-18` on `127.0.0.1:5432`, the database `mmorpg3d`, and the
+role `mmorpg3d_app`); the keys live in the file `.env.local` next to the
+project, and `tools/run_server.ps1` reads that file into the environment of
+the server.
+
 What it needs: a PostgreSQL server, the environment variables
 `MMORPG3D_DB_HOST`, `MMORPG3D_DB_PORT`, `MMORPG3D_DB_NAME`, and
 `MMORPG3D_DB_USER` (`server/db/database_bootstrap.gd:6`), and the built
@@ -430,7 +560,7 @@ The unit tests are the scripts of `tests/unit/`. Every one of them exposes a
 `run()` that returns `true`, and `tests/unit/run_unit_tests.gd` calls them
 one after another and stops at the first failure
 (`tests/unit/run_unit_tests.gd:43`). The run ends with the line
-`UNIT_TESTS_OK` (`tests/unit/run_unit_tests.gd:142`).
+`UNIT_TESTS_OK` (`tests/unit/run_unit_tests.gd:226`).
 
 They cover the protocol and the codec (`protocol_constants_test.gd`,
 `packet_codec_test.gd`), the movement (`movement_simulation_test.gd`), the
@@ -447,7 +577,12 @@ persistence (`character_session_service_test.gd`,
 (`inventory_panel_test.gd`, `hud_controller_test.gd`,
 `world_builder_test.gd`, `world_liveness_test.gd`,
 `mouse_navigation_test.gd`, `character_mesh_builder_test.gd`,
-`character_animator_test.gd`).
+`character_animator_test.gd`), the behavior of the mobs and the quests of the
+client (`mob_behavior_test.gd`, `npc_greeting_tracker_test.gd`,
+`quest_progress_reporter_test.gd`), and the cryptography and the storage
+(`secure_channel_test.gd`, `password_hash_test.gd`,
+`crypto_worker_pool_test.gd`, `crypto_backend_test.gd`,
+`native_crypto_test.gd`, `account_repository_test.gd`).
 
 The command is:
 
@@ -459,11 +594,13 @@ godot --headless --path <project> --script tests/unit/run_unit_tests.gd
 
 The loopback scenarios live in `tests/integration/`. Every scenario is a scene
 with a script: `network_loopback.tscn`, `client_ui_loopback.tscn`,
-`quest_loopback.tscn`, `trade_loopback.tscn`, `chat_loopback.tscn`,
-`landscape_loopback.tscn`, `hub_content_loopback.tscn`, and
-`persistence_loopback.tscn`. The runner
+`quest_loopback.tscn`, `npc_behavior_loopback.tscn`, `trade_loopback.tscn`,
+`chat_loopback.tscn`, `landscape_loopback.tscn`, `hub_content_loopback.tscn`,
+`persistence_loopback.tscn`, `zone_content_loopback.tscn`,
+`keepalive_loopback.tscn`, and `auth_loopback.tscn`. The runner
 `tests/integration/run_integration_tests.ps1` starts every scene headless and
-stops at the first failure.
+stops at the first failure. The project has twelve of them, and a green run
+prints twelve tokens `*_LOOPBACK_OK`.
 
 A scenario starts the production listener and the production `ClientNet` in
 one process, so the proof covers the real transport, the real handshake, and
@@ -487,6 +624,11 @@ cluster.
   dispatcher of the client in `client/scripts/client_net.gd:151`, and the
   request method of the client next to
   `client/scripts/client_net.gd:486`.
+- A new behavior of a mob: the rules in
+  `server/systems/mob_behavior_system.gd` and the call of the zone in
+  `server/world/server_zone.gd:631`. The state of the mob travels to the
+  client in the snapshot, so a new field of the behavior needs the parser of
+  the client as well.
 - A new registry: the path in `shared/data/game_data_registry.gd:4`, the
   fields in `validate_entry()` (`shared/data/game_data_registry.gd:151`),
   and the references in `validate_references()`

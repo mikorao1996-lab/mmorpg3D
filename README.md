@@ -7,6 +7,8 @@ Godot 4 MMORPG vertical-slice project.
 - Godot 4.7 or newer
 - Windows for the editor/client
 - Linux for the server target; Docker is optional
+- PostgreSQL 18.1 for the live storage of the characters (optional: without
+  it the server keeps the characters in the memory of the process)
 
 The server and the client run without anything else: the server falls back to
 the in-memory repository when PostgreSQL is not there. The full stack asks for
@@ -207,6 +209,7 @@ and every part of it is a separate tool:
 | Godot 4.7 | the editor, the client, and the server | the official build of Godot 4.7 or newer |
 | PostgreSQL | the characters of a deployment | a PostgreSQL server (the client needs the development files of the same version) |
 | The native driver | the connection to PostgreSQL | the `template_release` libraries of `native/postgres`, the `libpq` of the PostgreSQL installation, and the toolchain below |
+| The native module of the cryptography | the arithmetic of the handshake in C++ | the `template_release` library of `native/crypto` (the script of the build makes it) and the toolchain below |
 | The toolchain | the build of the native driver | Visual Studio C++ Build Tools on Windows, a C++ compiler, Python with SCons, and `pkg-config` with `libpq-dev` on Linux |
 | Git | the history and the submodules | Git, and `git submodule update --init --recursive` for `native/godot-cpp` |
 
@@ -330,6 +333,42 @@ shown in the status panel, and a defeated mob respawns after its configured
 data; players have 100 health and respawn at their zone spawn after 3 seconds
 if defeated. After a zone transfer, the entry position becomes that zone's
 respawn point.
+
+### The behavior of the mobs
+
+The mobs of a zone do not stand still. The rules of the behavior live in
+`server/systems/mob_behavior_system.gd`, and the zone asks that module what
+every mob does on every step of the simulation:
+
+- **patrol** — the mob walks the route of its home: the route starts at the
+  place of the spawn and goes through the other places of the kind of the
+  mob, up to three points. The patrol uses 45 % of the speed of the mob and
+  rests 2 seconds on a point of the route, so the difference between a walk
+  and a run stays visible;
+- **aggro** — the mob notices the nearest living player inside of its
+  `aggro_range` of the registry and keeps the player it already chases as
+  long as that player stays alive;
+- **chase** — the mob runs to the player, and the leash holds it near the area
+  of its route: the leash is `aggro_range` times 1.75 plus the radius of the
+  route, so a mob that was pulled away comes home when the player escapes;
+- **attack** — the mob hits the player when it is in range, and the zone
+  applies the damage with the rules of the combat of the zone. The behavior
+  module reports the attack and never changes the health of a player itself;
+- **death** — a mob without health lies dead and stops everything;
+- **respawn** — the dead mob returns to its home after the `respawn_seconds`
+  of its kind (8 seconds by default) and starts again from the behavior
+  `idle`.
+
+The quest givers are the NPCs of the hub, and they work with the player in
+real time: the client greets an NPC once when the player walks into its reach
+(`client/scripts/npc_greeting_tracker.gd`), the NPC turns towards the player,
+and the greeting happens again after the player leaves the reach and comes
+back. The panel of the dialogue holds the quests of the NPC, the tracker of
+the quests in the top-left corner shows the progress of the accepted quests,
+and the log of the quests (`client/scripts/quest_log_panel.gd`) reports what
+changed: a quest was taken, the progress of a quest grew, a quest is ready to
+be handed in, and the reward of a quest. The log shows only what the server
+reported, so it never changes the state of a quest.
 
 The inventory panel on the right shows the six equipment slots, the carried
 items, their level requirements, and their stat bonuses. The list of the
@@ -472,6 +511,33 @@ client receives its identity, defeats a slime, picks up the loot, and leaves.
 The server stores the progress. The client then comes back with the same
 identity and finds its level, experience, gold, and inventory where it left
 them, while a client with a foreign secret is rejected.
+
+The ninth integration scene walks the behavior of the mobs: a mob patrols its
+route, notices a player inside of its aggro range, chases and attacks that
+player, comes back when the player escapes, and dies and respawns after the
+configured time. The scene checks the leash of the mob as well: a mob that was
+pulled far from its home returns to its route.
+
+The tenth integration scene checks the content of a zone against the
+registries: the mobs and the NPCs of the zone stand where the registries say,
+and a player can walk into the dungeon of the zone.
+
+The eleventh integration scene checks the keepalive of the connection: the
+client sends the keepalive packets of the protocol and the server keeps the
+session open.
+
+The twelfth integration scene checks the authentication against the live
+database of the machine: the handshake of a registered account, the rejection
+of a wrong password, the rejection of a foreign identity, and the rejection
+of an unprotected or replayed packet.
+
+The runner starts every scene of the list and stops at the first failure. A
+finished run of the twelve scenes of the project prints twelve tokens
+`COMBAT_LOOPBACK_OK`, `CLIENT_UI_LOOPBACK_OK`, `QUEST_LOOPBACK_OK`,
+`NPC_BEHAVIOR_LOOPBACK_OK`, `TRADE_LOOPBACK_OK`, `CHAT_LOOPBACK_OK`,
+`LANDSCAPE_LOOPBACK_OK`, `HUB_CONTENT_LOOPBACK_OK`,
+`PERSISTENCE_LOOPBACK_OK`, `ZONE_CONTENT_LOOPBACK_OK`,
+`KEEPALIVE_LOOPBACK_OK`, and `AUTH_LOOPBACK_OK`.
 
 ## Load test
 
@@ -646,6 +712,32 @@ $env:MMORPG3D_DB_MODE = "postgres"
 Without the native driver the exported server keeps the characters in the
 memory, and it says so in the log of the start.
 
+The release build was checked live against the PostgreSQL 18.1 of the machine:
+the exported executable applied the migrations, opened the listener, and
+reported the backend of the cryptography it used:
+
+```
+[INFO] Crypto backend: native (asked for: auto)
+[INFO] Character storage: PostgreSQL (connection and migrations are ready)
+[INFO] Server bootstrap initialized
+[INFO] ENet server listening on port 7803
+```
+
+The build of the module is part of the build of the server: the script
+`tools/build_server.ps1` calls `native/crypto/build_all.ps1` for the target
+`template_release` itself, so the module is always the same build as the
+export. Nothing has to be built by hand before the export.
+
+#### What is not checked yet
+
+- The Linux build of the native module (`linux.debug` and `linux.release` of
+  `native/crypto/crypto.gdextension`) is not made on this machine, and the
+  deployment of the server on Linux was not checked. The measurements of this
+  document are the measurements of Windows.
+- The live PostgreSQL was measured with the load test of the bots in the mode
+  `postgres` and in the mode `memory`, but the deployment of the exported
+  server under the full load was not measured.
+
 ### The native cryptography of the server
 
 The handshake of the server costs about two seconds of arithmetic: the hash
@@ -688,9 +780,11 @@ variable `MMORPG3D_CRYPTO_MODE`:
 | `native` | asks for the native module and falls back to the GDScript with an error in the log, so a missing build never keeps the server from starting |
 | `gdscript` | always takes the GDScript of the project |
 
-The command line wins over the environment, and the arguments of the engine
+The priority of the settings is: the argument of the command line, then the
+variable of the environment, then the mode `auto`. The arguments of the engine
 and the arguments of the project work the same way: `godot --crypto-mode=gdscript`
-and `godot -- --crypto-mode=gdscript` say the same thing. The script
+and `godot -- --crypto-mode=gdscript` say the same thing, and the arguments of
+the project win over the arguments of the engine. The script
 `tools/run_server.ps1` has the parameter `-CryptoMode` for the same setting.
 
 The log of the start of the server names the backend:
@@ -742,6 +836,27 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/bench_postgres.ps1
 
 The summary of the run goes into `logs/benchmarks/<date and time>`, and the
 file `benchmarks.json` holds the numbers of both modes.
+
+The measured run of the project (Windows, 28 logical processors, 16 GB of
+memory, Godot 4.7.2, the native module of the cryptography, 50 bots, 30 s of
+load) gives the same numbers in both modes, and the storage is not the
+bottleneck of the login:
+
+| Metric | `postgres` | `memory` |
+|---|---|---|
+| Bots logged in | 50 of 50 | 50 of 50 |
+| Login of a character, median | 2635 ms | 2619 ms |
+| Login of a character, p95 | 2793 ms | 2679 ms |
+| Server CPU, mean under load | 17.6 % | 16.3 % |
+| Server working set, peak | 110.9 MB | 129.4 MB |
+| Snapshot rate, mean | 9.69 Hz | 9.69 Hz |
+| Handshake timeouts | 0 | 0 |
+
+The live PostgreSQL 18.1 of the machine costs about the same as the memory:
+the difference of the median of the login is 16 ms, and the CPU of the load
+grows by 1.3 points. The mode `postgres` is therefore the right mode for a
+deployment, because the progress of the characters survives the restart of
+the server.
 
 ## PostgreSQL driver spike
 
