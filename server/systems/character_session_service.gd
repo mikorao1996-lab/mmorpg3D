@@ -19,11 +19,36 @@ extends RefCounted
 
 const CharacterRepositoryType: GDScript = preload("res://server/db/character_repository.gd")
 const PasswordHasherType: GDScript = preload("res://server/db/password_hasher.gd")
+const CryptoJobsType: GDScript = preload("res://server/crypto/crypto_jobs.gd")
 
 const TOKEN_BYTE_COUNT: int = 32
 const CHARACTER_NAME_MAX_LENGTH: int = 32
 const DEFAULT_CLASS_ID: String = "warrior"
 const DEFAULT_ZONE_ID: String = "starter"
+
+## The state of a prepared authentication.
+##
+## A prepared authentication is either finished, so the result is ready, or
+## it is a job, so the arithmetic of the password waits for a thread of the
+## worker pool.
+const STATUS_FINISHED: String = "finished"
+const STATUS_JOB: String = "job"
+
+## The kinds of the jobs the service waits for.
+const PENDING_AUTHENTICATE: String = "authenticate"
+const PENDING_PASSWORD_CHANGE: String = "password_change"
+
+## The stages of the password of a handshake.
+##
+## The stage of a verify checks the password of an account that exists, the
+## stage of a hash writes the password of an account that does not exist
+## yet.
+const STAGE_VERIFY: String = "verify"
+const STAGE_HASH: String = "hash"
+
+## The ways a character reaches the service.
+const MODE_EXISTING: String = "existing"
+const MODE_NEW: String = "new"
 
 var _repository: RefCounted
 var _account_repository: RefCounted = null
@@ -33,6 +58,16 @@ var _default_position: Vector3
 var _default_gold: int
 var _metadata: Dictionary = {}
 var _active_sessions: Dictionary = {}
+## The pool of the threads that do the heavy arithmetic of the login.
+##
+## The pool is empty when the service works without one, and then the
+## arithmetic runs in the thread of the server.
+var _crypto_pool: RefCounted = null
+## The jobs of the pool that wait for their result.
+##
+## The key of the map is the id of the job, and the value carries the kind
+## of the job and the numbers of the work that waits for it.
+var _pending_jobs: Dictionary = {}
 
 
 func _init(
@@ -110,36 +145,134 @@ static func from_repository(
 ## `state`, `character_token`, and `password_setup_required`. The token is
 ## only present when the service issued it, so it is never sent back to a
 ## client that already owns it.
+
 func authenticate(
 	character_id: String,
 	character_token: String,
 	character_name: String,
 	password: String = "",
 ) -> Dictionary:
-	var result: Dictionary = {
-		"ok": false,
-		"reason": "",
-		"character_id": "",
-		"character_name": "",
-		"character_token": "",
-		"state": {},
-		"password_setup_required": false,
-	}
+	var prepared: Dictionary = _prepare_authentication(
+		character_id,
+		character_token,
+		character_name,
+		password,
+	)
+	if str(prepared.get("status", "")) == STATUS_FINISHED:
+		return prepared.get("result", {})
+	# The synchronous path does the arithmetic of the password in this
+	# thread, so the result is the same result the staged path gives.
+	var worker_result: Dictionary = CryptoJobsType.run(
+		str(prepared.get("kind", "")),
+		prepared.get("job_data", {}),
+	)
+	return _finish_authentication(prepared.get("context", {}), worker_result)
+
+
+## Resolves the identity of a handshake with the arithmetic in the pool.
+##
+## The result of the call is either a finished authentication, or a job that
+## waits for a thread of the worker pool. The caller polls the pool and
+## hands the result of the job back to `complete_job`, and the service
+## finishes the authentication in the thread of the server.
+##
+## The service without a pool answers like the synchronous path, so a
+## caller that knows nothing about the pool still gets its result.
+func authenticate_async(
+	character_id: String,
+	character_token: String,
+	character_name: String,
+	password: String = "",
+) -> Dictionary:
+	var prepared: Dictionary = _prepare_authentication(
+		character_id,
+		character_token,
+		character_name,
+		password,
+	)
+	if str(prepared.get("status", "")) == STATUS_FINISHED:
+		return {"pending": false, "job_id": -1, "result": prepared.get("result", {})}
+	var kind: String = str(prepared.get("kind", ""))
+	var job_data: Dictionary = prepared.get("job_data", {})
+	var context: Dictionary = prepared.get("context", {})
+	if _crypto_pool == null:
+		var worker_result: Dictionary = CryptoJobsType.run(kind, job_data)
+		return {
+			"pending": false,
+			"job_id": -1,
+			"result": _finish_authentication(context, worker_result),
+		}
+	var job_id: int = int(_crypto_pool.call("submit", kind, job_data))
+	_pending_jobs[job_id] = {"kind": PENDING_AUTHENTICATE, "context": context}
+	return {"pending": true, "job_id": job_id}
+
+
+## Sets the pool of the threads that do the heavy arithmetic of the login.
+##
+## The pool is the worker pool of the server. The service only gives the
+## arithmetic to the pool and takes the numbers back, so the repository and
+## the scene stay in the thread of the server.
+func set_crypto_pool(pool: RefCounted) -> void:
+	_crypto_pool = pool
+
+
+## Finishes a job of the pool.
+##
+## The result of the job comes from a thread of the pool, and the service
+## writes the account and the character in the thread of the server. The
+## result of the call is the result of the authentication or of the change
+## of the password.
+func complete_job(job_id: int, worker_result: Dictionary) -> Dictionary:
+	var pending: Dictionary = _pending_jobs.get(job_id, {})
+	_pending_jobs.erase(job_id)
+	if pending.is_empty():
+		return {}
+	var kind: String = str(pending.get("kind", ""))
+	var context: Dictionary = pending.get("context", {})
+	if kind == PENDING_AUTHENTICATE:
+		return _finish_authentication(context, worker_result)
+	if kind == PENDING_PASSWORD_CHANGE:
+		return _finish_password_change(context, worker_result)
+	return {}
+
+
+## Drops a job of the pool that nobody waits for anymore.
+##
+## A client that leaves while its password is hashed leaves the job behind,
+## and the result of the job is dropped with it.
+func cancel_job(job_id: int) -> void:
+	_pending_jobs.erase(job_id)
+
+
+## Prepares the authentication of a character.
+##
+## The preparation reads the character and the account of the character and
+## checks the secret of the character. Those are the parts of the handshake
+## that belong to the repository, so they stay in the thread of the server.
+## The preparation ends either with a finished authentication or with the
+## job of the password that waits for the pool.
+func _prepare_authentication(
+	character_id: String,
+	character_token: String,
+	character_name: String,
+	password: String,
+) -> Dictionary:
+	var result: Dictionary = _empty_result()
 	var trimmed_id: String = character_id.strip_edges()
 	var trimmed_token: String = character_token.strip_edges()
 	if trimmed_id.is_empty():
-		return _create_character(character_name, password, result)
+		return _prepare_new_character(character_name, password, result)
 	if not CharacterRepositoryType.is_valid_character_id(trimmed_id):
 		result["reason"] = "invalid_identity"
-		return result
+		return {"status": STATUS_FINISHED, "result": result}
 
 	var load_result: Dictionary = _repository.call("load_character", trimmed_id)
 	if not bool(load_result.get("ok", false)):
 		result["reason"] = "database_error"
-		return result
+		return {"status": STATUS_FINISHED, "result": result}
 	if not bool(load_result.get("found", false)):
 		result["reason"] = "unknown_character"
-		return result
+		return {"status": STATUS_FINISHED, "result": result}
 
 	var character: Dictionary = load_result["character"]
 	var stored_hash: String = str(character.get("character_token_hash", ""))
@@ -149,19 +282,210 @@ func authenticate(
 		var claim_result: Dictionary = _claim_character(character, trimmed_token)
 		if not bool(claim_result.get("ok", false)):
 			result["reason"] = str(claim_result.get("reason", "identity_mismatch"))
-			return result
+			return {"status": STATUS_FINISHED, "result": result}
 	elif not _token_matches(trimmed_token, stored_hash):
 		result["reason"] = "identity_mismatch"
-		return result
+		return {"status": STATUS_FINISHED, "result": result}
 
-	# The password of the account of the character.
-	var password_result: Dictionary = _check_password(trimmed_id, password, character)
-	if not bool(password_result.get("ok", false)):
-		result["reason"] = str(password_result.get("reason", "password_error"))
-		return result
-	result["password_setup_required"] = bool(
-		password_result.get("password_setup_required", false),
+	var stage: Dictionary = _prepare_password_stage(trimmed_id, password, character, result)
+	var context: Dictionary = {
+		"mode": MODE_EXISTING,
+		"character_id": trimmed_id,
+		"character": character,
+		"result": result,
+	}
+	if str(stage.get("status", "")) == STATUS_FINISHED:
+		if not str(result.get("reason", "")).is_empty():
+			return {"status": STATUS_FINISHED, "result": result}
+		# The password of the character needed no hash, so the session of the
+		# character opens right away.
+		return {
+			"status": STATUS_FINISHED,
+			"result": _finish_authentication(context, {}),
+		}
+	context = stage.get("context", {})
+	context["mode"] = MODE_EXISTING
+	context["character_id"] = trimmed_id
+	context["character"] = character
+	context["result"] = result
+	return {
+		"status": STATUS_JOB,
+		"kind": str(stage.get("kind", "")),
+		"job_data": stage.get("job_data", {}),
+		"context": context,
+	}
+
+
+## Prepares the character of a first connection.
+##
+## The character is written before the password is checked, so a client
+## that comes back with the identifier of the character finds it.
+func _prepare_new_character(
+	character_name: String,
+	password: String,
+	result: Dictionary,
+) -> Dictionary:
+	var new_character_id: String = _generate_uuid()
+	var new_token: String = generate_token()
+	var character: Dictionary = {
+		"character_id": new_character_id,
+		"character_name": _normalize_character_name(character_name),
+		"character_token_hash": hash_token(new_token),
+		"class_id": _default_class_id,
+		"level": 1,
+		"experience": 0,
+		"gold": _default_gold,
+		"zone_id": _default_zone_id,
+		"position": _default_position,
+		"health": 0.0,
+		"resource": 0.0,
+		"inventory": [],
+		"equipment": {},
+		"quests": {},
+		"password_set": false,
+	}
+	var create_result: Dictionary = _repository.call("create_character", character)
+	if not bool(create_result.get("ok", false)):
+		result["reason"] = "database_error"
+		return {"status": STATUS_FINISHED, "result": result}
+
+	var stage: Dictionary = _prepare_password_stage(
+		new_character_id,
+		password,
+		character,
+		result,
 	)
+	var context: Dictionary = {
+		"mode": MODE_NEW,
+		"character_id": new_character_id,
+		"new_token": new_token,
+		"character": character,
+		"result": result,
+	}
+	if str(stage.get("status", "")) == STATUS_FINISHED:
+		if not str(result.get("reason", "")).is_empty():
+			return {"status": STATUS_FINISHED, "result": result}
+		# The password of the new character needed no hash, so the character
+		# opens right away.
+		return {
+			"status": STATUS_FINISHED,
+			"result": _finish_authentication(context, {}),
+		}
+	context = stage.get("context", {})
+	context["mode"] = MODE_NEW
+	context["character_id"] = new_character_id
+	context["new_token"] = new_token
+	context["character"] = character
+	context["result"] = result
+	return {
+		"status": STATUS_JOB,
+		"kind": str(stage.get("kind", "")),
+		"job_data": stage.get("job_data", {}),
+		"context": context,
+	}
+
+
+## Prepares the password of a handshake.
+##
+## The account of the character is read in the thread of the server, and the
+## checks that need no arithmetic happen there as well: a revoked account
+## and a missing password are refused before the hash of the password is
+## asked for.
+##
+## The salt of a new hash is made here, so the random numbers of the engine
+## stay in the thread of the server.
+func _prepare_password_stage(
+	character_id: String,
+	password: String,
+	character: Dictionary,
+	result: Dictionary,
+) -> Dictionary:
+	if _account_repository == null:
+		return {"status": STATUS_FINISHED}
+	var load_result: Dictionary = _account_repository.call("load_account", character_id)
+	if not bool(load_result.get("ok", false)):
+		result["reason"] = "database_error"
+		return {"status": STATUS_FINISHED}
+	if not bool(load_result.get("found", false)):
+		if password.is_empty():
+			# The character has no password yet, so the client sends it in a
+			# second handshake.
+			result["password_setup_required"] = true
+			return {"status": STATUS_FINISHED}
+		return {
+			"status": STATUS_JOB,
+			"kind": CryptoJobsType.KIND_HASH_PASSWORD,
+			"job_data": {
+				"password": password,
+				"salt_hex": _new_salt_hex(),
+				"iterations": PasswordHasherType.DEFAULT_ITERATIONS,
+			},
+			"context": {"stage": STAGE_HASH},
+		}
+
+	var account: Dictionary = load_result["account"]
+	if not str(account.get("revoked_at", "")).is_empty():
+		result["reason"] = "account_revoked"
+		return {"status": STATUS_FINISHED}
+	if password.is_empty():
+		result["reason"] = "password_required"
+		return {"status": STATUS_FINISHED}
+	return {
+		"status": STATUS_JOB,
+		"kind": CryptoJobsType.KIND_VERIFY_PASSWORD,
+		"job_data": {
+			"password": password,
+			"stored_hash": str(account.get("password_hash", "")),
+			"stored_salt": str(account.get("password_salt", "")),
+			"algo": str(account.get("password_algo", "")),
+		},
+		"context": {"stage": STAGE_VERIFY},
+	}
+
+
+## Finishes an authentication with the numbers of a job of the pool.
+##
+## The account of the character and the character itself are written here,
+## in the thread of the server.
+func _finish_authentication(context: Dictionary, worker_result: Dictionary) -> Dictionary:
+	var result: Dictionary = context.get("result", {})
+	var character: Dictionary = context.get("character", {})
+	var character_id: String = str(context.get("character_id", ""))
+	var stage: String = str(context.get("stage", ""))
+	var mode: String = str(context.get("mode", ""))
+
+	if stage == STAGE_VERIFY:
+		if not bool(worker_result.get("verified", false)):
+			result["reason"] = "password_mismatch"
+			return result
+	elif stage == STAGE_HASH:
+		if not bool(worker_result.get("ok", false)):
+			result["reason"] = str(worker_result.get("reason", "password_error"))
+			return result
+		var create_result: Dictionary = _account_repository.call("create_account", {
+			"character_id": character_id,
+			"password_hash": str(worker_result.get("hash", "")),
+			"password_salt": str(worker_result.get("salt", "")),
+			"password_algo": str(worker_result.get("algo", "")),
+		})
+		if not bool(create_result.get("ok", false)):
+			result["reason"] = "database_error"
+			return result
+		character["password_set"] = true
+
+	if mode == MODE_NEW:
+		if bool(character.get("password_set", false)):
+			var password_save: Dictionary = _repository.call("save_character", character)
+			if not bool(password_save.get("ok", false)):
+				result["reason"] = "database_error"
+				return result
+		result["ok"] = true
+		result["character_id"] = character_id
+		result["character_name"] = str(character["character_name"])
+		result["character_token"] = str(context.get("new_token", ""))
+		result["state"] = _build_restored_state(character)
+		_remember_metadata(character)
+		return result
 
 	# The secret of the session is new for every login, so a secret that was
 	# captured earlier cannot be used again.
@@ -173,12 +497,35 @@ func authenticate(
 		return result
 
 	result["ok"] = true
-	result["character_id"] = trimmed_id
+	result["character_id"] = character_id
 	result["character_name"] = str(character["character_name"])
 	result["character_token"] = rotated_token
 	result["state"] = _build_restored_state(character)
 	_remember_metadata(character)
 	return result
+
+
+## The result of a handshake that did not succeed yet.
+func _empty_result() -> Dictionary:
+	return {
+		"ok": false,
+		"reason": "",
+		"character_id": "",
+		"character_name": "",
+		"character_token": "",
+		"state": {},
+		"password_setup_required": false,
+	}
+
+
+## A salt for a new hash of a password.
+##
+## The salt is made in the thread of the server, so the random numbers of
+## the engine stay in that thread.
+func _new_salt_hex() -> String:
+	return Crypto.new().generate_random_bytes(
+		PasswordHasherType.SALT_SIZE_BYTES,
+	).hex_encode()
 
 
 ## Stores the progress of a character.
@@ -248,57 +595,6 @@ static func generate_token() -> String:
 	return Crypto.new().generate_random_bytes(TOKEN_BYTE_COUNT).hex_encode()
 
 
-func _create_character(
-	character_name: String,
-	password: String,
-	result: Dictionary,
-) -> Dictionary:
-	var new_character_id: String = _generate_uuid()
-	var new_token: String = generate_token()
-	var character: Dictionary = {
-		"character_id": new_character_id,
-		"character_name": _normalize_character_name(character_name),
-		"character_token_hash": hash_token(new_token),
-		"class_id": _default_class_id,
-		"level": 1,
-		"experience": 0,
-		"gold": _default_gold,
-		"zone_id": _default_zone_id,
-		"position": _default_position,
-		"health": 0.0,
-		"resource": 0.0,
-		"inventory": [],
-		"equipment": {},
-		"quests": {},
-		"password_set": false,
-	}
-	var create_result: Dictionary = _repository.call("create_character", character)
-	if not bool(create_result.get("ok", false)):
-		result["reason"] = "database_error"
-		return result
-
-	# The credentials of the new character. The account is written after the
-	# character, because the account belongs to it.
-	var password_result: Dictionary = _check_password(new_character_id, password, character)
-	if not bool(password_result.get("ok", false)):
-		result["reason"] = str(password_result.get("reason", "password_error"))
-		return result
-	result["password_setup_required"] = bool(
-		password_result.get("password_setup_required", false),
-	)
-	if bool(character.get("password_set", false)):
-		var password_save: Dictionary = _repository.call("save_character", character)
-		if not bool(password_save.get("ok", false)):
-			result["reason"] = "database_error"
-			return result
-
-	result["ok"] = true
-	result["character_id"] = new_character_id
-	result["character_name"] = str(character["character_name"])
-	result["character_token"] = new_token
-	result["state"] = _build_restored_state(character)
-	_remember_metadata(character)
-	return result
 
 
 ## Claims a character that has no owner yet and stores the digest of the secret.
@@ -320,59 +616,6 @@ func _token_matches(token: String, stored_hash: String) -> bool:
 	return hash_token(token) == stored_hash
 
 
-## Checks the password of the account of a character.
-##
-## A character without an account is accepted without a password, and the
-## result asks for the setup of a password. A character with an account is
-## only accepted with the right password, and a revoked account is refused.
-##
-## The server without an account repository has no credentials to check, so
-## every character is accepted there.
-func _check_password(
-	character_id: String,
-	password: String,
-	character: Dictionary,
-) -> Dictionary:
-	if _account_repository == null:
-		return {"ok": true, "reason": "", "password_setup_required": false}
-
-	var load_result: Dictionary = _account_repository.call("load_account", character_id)
-	if not bool(load_result.get("ok", false)):
-		return {"ok": false, "reason": "database_error", "password_setup_required": false}
-	if not bool(load_result.get("found", false)):
-		if password.is_empty():
-			# The character has no password yet, so the client sends it in a
-			# second handshake.
-			return {"ok": true, "reason": "", "password_setup_required": true}
-		var hash_result: Dictionary = PasswordHasherType.hash_password(password)
-		if hash_result.is_empty():
-			return {"ok": false, "reason": "password_error", "password_setup_required": false}
-		var create_result: Dictionary = _account_repository.call("create_account", {
-			"character_id": character_id,
-			"password_hash": hash_result["hash"],
-			"password_salt": hash_result["salt"],
-			"password_algo": hash_result["algo"],
-		})
-		if not bool(create_result.get("ok", false)):
-			return {"ok": false, "reason": "database_error", "password_setup_required": false}
-		character["password_set"] = true
-		return {"ok": true, "reason": "", "password_setup_required": false}
-
-	var account: Dictionary = load_result["account"]
-	if not str(account.get("revoked_at", "")).is_empty():
-		return {"ok": false, "reason": "account_revoked", "password_setup_required": false}
-	if password.is_empty():
-		return {"ok": false, "reason": "password_required", "password_setup_required": false}
-	if not PasswordHasherType.verify_password(
-		password,
-		str(account.get("password_hash", "")),
-		str(account.get("password_salt", "")),
-		str(account.get("password_algo", "")),
-	):
-		return {"ok": false, "reason": "password_mismatch", "password_setup_required": false}
-	return {"ok": true, "reason": "", "password_setup_required": false}
-
-
 ## Changes the password of the account of a character.
 ##
 ## The old password has to be right, so a session that does not know the
@@ -383,34 +626,123 @@ func change_password(
 	old_password: String,
 	new_password: String,
 ) -> Dictionary:
+	var prepared: Dictionary = _prepare_password_change(
+		character_id,
+		old_password,
+		new_password,
+	)
+	if str(prepared.get("status", "")) == STATUS_FINISHED:
+		return prepared.get("result", {})
+	var worker_result: Dictionary = CryptoJobsType.run(
+		str(prepared.get("kind", "")),
+		prepared.get("job_data", {}),
+	)
+	return _finish_password_change(prepared.get("context", {}), worker_result)
+
+
+## Changes the password of the account of a character with the arithmetic in
+## the pool.
+##
+## The result of the call is either a finished change, or a job that waits
+## for a thread of the worker pool. The caller polls the pool and hands the
+## result of the job back to `complete_job`, and the service writes the
+## new password in the thread of the server.
+func change_password_async(
+	character_id: String,
+	old_password: String,
+	new_password: String,
+) -> Dictionary:
+	var prepared: Dictionary = _prepare_password_change(
+		character_id,
+		old_password,
+		new_password,
+	)
+	if str(prepared.get("status", "")) == STATUS_FINISHED:
+		return {"pending": false, "job_id": -1, "result": prepared.get("result", {})}
+	var kind: String = str(prepared.get("kind", ""))
+	var job_data: Dictionary = prepared.get("job_data", {})
+	var context: Dictionary = prepared.get("context", {})
+	if _crypto_pool == null:
+		var worker_result: Dictionary = CryptoJobsType.run(kind, job_data)
+		return {
+			"pending": false,
+			"job_id": -1,
+			"result": _finish_password_change(context, worker_result),
+		}
+	var job_id: int = int(_crypto_pool.call("submit", kind, job_data))
+	_pending_jobs[job_id] = {"kind": PENDING_PASSWORD_CHANGE, "context": context}
+	return {"pending": true, "job_id": job_id}
+
+
+## Prepares the change of a password.
+##
+## The account is read in the thread of the server, and the salt of the new
+## hash is made there as well, so the random numbers of the engine stay in
+## that thread.
+func _prepare_password_change(
+	character_id: String,
+	old_password: String,
+	new_password: String,
+) -> Dictionary:
 	if _account_repository == null:
-		return {"ok": false, "reason": "accounts_unavailable"}
+		return {
+			"status": STATUS_FINISHED,
+			"result": {"ok": false, "reason": "accounts_unavailable"},
+		}
 	var load_result: Dictionary = _account_repository.call("load_account", character_id)
 	if not bool(load_result.get("ok", false)):
-		return {"ok": false, "reason": "database_error"}
+		return {
+			"status": STATUS_FINISHED,
+			"result": {"ok": false, "reason": "database_error"},
+		}
 	if not bool(load_result.get("found", false)):
-		return {"ok": false, "reason": "account_not_found"}
+		return {
+			"status": STATUS_FINISHED,
+			"result": {"ok": false, "reason": "account_not_found"},
+		}
 	var account: Dictionary = load_result["account"]
 	if not str(account.get("revoked_at", "")).is_empty():
-		return {"ok": false, "reason": "account_revoked"}
-	if not PasswordHasherType.verify_password(
-		old_password,
-		str(account.get("password_hash", "")),
-		str(account.get("password_salt", "")),
-		str(account.get("password_algo", "")),
-	):
+		return {
+			"status": STATUS_FINISHED,
+			"result": {"ok": false, "reason": "account_revoked"},
+		}
+	return {
+		"status": STATUS_JOB,
+		"kind": CryptoJobsType.KIND_CHANGE_PASSWORD,
+		"job_data": {
+			"old_password": old_password,
+			"new_password": new_password,
+			"stored_hash": str(account.get("password_hash", "")),
+			"stored_salt": str(account.get("password_salt", "")),
+			"algo": str(account.get("password_algo", "")),
+			"salt_hex": _new_salt_hex(),
+			"iterations": PasswordHasherType.DEFAULT_ITERATIONS,
+		},
+		"context": {"character_id": character_id},
+	}
+
+
+## Finishes the change of a password with the numbers of a job of the pool.
+##
+## The new password is written in the thread of the server.
+func _finish_password_change(context: Dictionary, worker_result: Dictionary) -> Dictionary:
+	if not bool(worker_result.get("verified", false)):
 		return {"ok": false, "reason": "password_mismatch"}
-	if new_password.is_empty():
+	var reason: String = str(worker_result.get("reason", ""))
+	if reason == "empty_password":
 		return {"ok": false, "reason": "empty_password"}
-	var hash_result: Dictionary = PasswordHasherType.hash_password(new_password)
-	if hash_result.is_empty():
-		return {"ok": false, "reason": "password_error"}
+	if not bool(worker_result.get("ok", false)):
+		return {
+			"ok": false,
+			"reason": reason if not reason.is_empty() else "password_error",
+		}
+	var character_id: String = str(context.get("character_id", ""))
 	var update_result: Dictionary = _account_repository.call(
 		"update_password",
 		character_id,
-		hash_result["hash"],
-		hash_result["salt"],
-		hash_result["algo"],
+		str(worker_result.get("hash", "")),
+		str(worker_result.get("salt", "")),
+		str(worker_result.get("algo", "")),
 	)
 	if not bool(update_result.get("ok", false)):
 		return {"ok": false, "reason": "database_error"}

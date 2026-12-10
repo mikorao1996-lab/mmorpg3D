@@ -52,6 +52,9 @@ const SecureChannelTest: GDScript = preload(
 const PasswordHashTest: GDScript = preload(
 	"res://tests/unit/password_hash_test.gd"
 )
+const CryptoWorkerPoolTest: GDScript = preload(
+	"res://tests/unit/crypto_worker_pool_test.gd"
+)
 
 
 func _initialize() -> void:
@@ -167,6 +170,9 @@ func _initialize() -> void:
 		quit(1)
 		return
 	if not PasswordHashTest.new().run():
+		quit(1)
+		return
+	if not CryptoWorkerPoolTest.new().run():
 		quit(1)
 		return
 	print("UNIT_TESTS_OK")

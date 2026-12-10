@@ -94,6 +94,12 @@ server session.
   timeout, the request counter, and the sender
   (`server/net/server_session.gd:21`, `server/net/server_session.gd:27`,
   `server/net/server_session.gd:35`).
+- `server/net/crypto_worker_pool.gd` — the pool of the threads that do the
+  heavy arithmetic of the handshake: `Thread` + `Mutex` + `Semaphore`,
+  a job in and a finished job out.
+- `server/crypto/crypto_jobs.gd` — the arithmetic of the handshake as data:
+  the check and the hash of a password, the change of a password, and the
+  derivation of the keys of the channel.
 - `server/world/server_world.gd` — the map from a peer to its zone, the chat,
   the party, and the router of every player request
   (`server/world/server_world.gd:18`, `server/world/server_world.gd:357`).
@@ -155,6 +161,45 @@ with the bindings; it is not part of the game code.
   `user://character_identity.json` (`client/scripts/character_identity.gd:15`),
   never progress.
 - The client writes nothing into the world state. It sends intent only.
+
+## The heavy computation of the handshake
+
+A login costs about two seconds of arithmetic: the hash of the password with
+PBKDF2-HMAC-SHA256 (600 000 iterations) and three scalar multiplications of
+X25519. That arithmetic is pure: it reads nothing from the world of the
+server and writes nothing to it, so it runs in the threads of the worker
+pool while the main thread of the server keeps reading the packets of the
+clients.
+
+- `server/crypto/crypto_jobs.gd` — the arithmetic as data. A job carries
+  the numbers of the work and returns the numbers of the result. It never
+  reads the repository and never touches the scene. The random numbers of a
+  job (the salt of a hash, the ephemeral key and the challenge of an
+  exchange) are made by the caller in the main thread, so the random source
+  of the engine stays in that thread.
+- `server/net/crypto_worker_pool.gd` — the pool itself: `Thread` +
+  `Mutex` + `Semaphore`. The main thread gives a job with `submit()` and
+  takes the finished jobs with `poll_results()`. The pool serves the job of
+  the password before the job of the key exchange, because the password is
+  the last step of a handshake and the client waits for it inside the
+  handshake timeout. The number of the threads is 6 by default, and the
+  environment variable `MMORPG3D_CRYPTO_WORKERS` sets another number.
+- `server/systems/character_session_service.gd` — the service splits the
+  authentication into three stages: `_prepare_authentication()` reads the
+  character and the account and checks the secret of the character in the
+  main thread, the pool does the arithmetic, and `_finish_authentication()`
+  writes the account and the character in the main thread. The synchronous
+  `authenticate()` keeps its old behaviour and returns the same dictionary,
+  so the callers that know nothing about the pool are unaffected.
+- `server/net/server_listener.gd` — the listener submits the jobs of the key
+  exchange, of the handshake, and of the password change, and applies their
+  results in `_poll_crypto_jobs()` in the main thread.
+- `server/main/server_main.gd` — the pool belongs to the server: it is
+  created at the start and shut down in `_exit_tree()`.
+
+The rule of the split: the repository and the scene stay in the main thread,
+the arithmetic goes to the pool. A thread of the pool never sees a
+repository, a node, or a session.
 
 ## The path from an action to a snapshot
 

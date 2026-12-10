@@ -147,6 +147,43 @@ static func derive_server_keys(
 	return _derive_keys(ephemeral_secret, static_secret, challenge)
 
 
+## Derives the keys of the channel on the side of the server and returns the
+## public key of the ephemeral key pair.
+##
+## The function is the one the server uses when the arithmetic of the key
+## exchange runs in a thread of the worker pool: the caller makes the
+## ephemeral private key and the challenge in the thread of the server, so
+## the random numbers of the engine stay in that thread, and the thread of
+## the pool only does the arithmetic.
+##
+## The keys are the same keys that `derive_server_keys` returns, so the
+## protocol of version 11 does not change.
+static func derive_server_keys_with_ephemeral(
+	server_ephemeral_private_key: PackedByteArray,
+	server_static_private_key: PackedByteArray,
+	client_public_key: PackedByteArray,
+	challenge: PackedByteArray,
+) -> Dictionary:
+	var ephemeral_public_key: PackedByteArray = X25519Type.public_key_for(
+		server_ephemeral_private_key,
+	)
+	if ephemeral_public_key.is_empty():
+		return {}
+	var ephemeral_secret: PackedByteArray = X25519Type.shared_secret(
+		server_ephemeral_private_key,
+		client_public_key,
+	)
+	var static_secret: PackedByteArray = X25519Type.shared_secret(
+		server_static_private_key,
+		client_public_key,
+	)
+	var keys: Dictionary = _derive_keys(ephemeral_secret, static_secret, challenge)
+	if keys.is_empty():
+		return {}
+	keys["server_ephemeral_public_key"] = ephemeral_public_key
+	return keys
+
+
 ## Builds the state of a channel from the derived keys.
 static func new_channel(enc_key: PackedByteArray, mac_key: PackedByteArray) -> Dictionary:
 	return {

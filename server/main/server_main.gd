@@ -11,6 +11,7 @@ const CharacterSessionServiceType: GDScript = preload("res://server/systems/char
 var server_listener: RefCounted
 var server_world: RefCounted
 var database_connection: RefCounted
+var crypto_pool: RefCounted = null
 var character_service: RefCounted
 var game_data_registry: Dictionary = {}
 var _character_ids: Dictionary = {}
@@ -70,6 +71,10 @@ func _ready() -> void:
 		simulation_config.get("character_autosave_interval_seconds", 30.0)
 	)
 	server_listener.set_character_service(character_service)
+	# The pool of the threads does the heavy arithmetic of the handshake, so
+	# the main thread of the server keeps reading the packets of the clients.
+	crypto_pool = load("res://server/net/crypto_worker_pool.gd").new()
+	server_listener.set_crypto_pool(crypto_pool)
 	server_listener.player_authorized.connect(_on_player_authorized)
 	server_listener.player_named.connect(_on_player_named)
 	server_listener.player_disconnected.connect(_on_player_disconnected)
@@ -95,6 +100,11 @@ func _ready() -> void:
 
 func _exit_tree() -> void:
 	_save_all_characters()
+	if crypto_pool != null:
+		# The threads of the pool are joined before the server leaves, so no
+		# thread of the pool runs while the server is gone.
+		crypto_pool.call("shutdown")
+		crypto_pool = null
 	if database_connection != null:
 		database_connection.call("close_connection")
 		database_connection = null
