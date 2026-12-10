@@ -9,3 +9,6 @@
 /native/postgres/.sconsign.dblite
 /build/
 *.log
+logs/
+live_client_*.png
+live_client_*.png.import

@@ -706,3 +706,101 @@ LIVE_PROBE_OK
 Собрать `template_release`-библиотеки `native/postgres` и добавить пресет
 экспорта headless-сервера: без этого сервер нельзя развернуть с живой базой.
 Задачу 5 (v11 SecureChannel) и Phase 6–7 этот шаг не блокирует.
+
+## Актуализация 2026-12-10: арт-пайплайн (модели персонажей)
+
+### Что сделано
+
+- **Модели делает сам проект.** Каталога `assets/` в проекте не было, а
+  README ссылался на `assets/characters/base_character.glb` как на файл
+  внешней модели (Quaternius, CC0), которого в проекте нет. Теперь модели
+  генерирует сам проект: `tools/character_export/export_character.gd` строит
+  тело тем же кодом, что и клиент (`client/scripts/character_mesh_builder.gd`),
+  добавляет детали (наплечники, нагрудник, пояс, ботинки, капюшон; для босса
+  ещё рога, шипы и плащ) и клипы анимации, и пишет glTF через
+  `GLTFDocument`. Ничего не скачивается, внешних моделей в проекте нет, так
+  что лицензионных вопросов не возникает.
+- **Инструмент сборки.** `tools/export_character.ps1`: headless-прогон Godot
+  со скриптом экспорта, затем обновление кэша импорта
+  (`godot --headless --import`), потому что клиент грузит модели как
+  импортированные ресурсы, затем проверка, что файлы на месте. Маркер:
+  `CHARACTER_EXPORT_PIPELINE_OK`.
+- **Две модели.** `assets/characters/base_character.glb` (игроки: высота 1.6,
+  радиус 0.4) и `assets/characters/boss_character.glb` (мини-босс: высота
+  1.8, радиус 0.75). Размеры взяты из реестров игры
+  (`resources/data/simulation.json` и `resources/data/mobs.json`), чтобы
+  модель совпадала с капсулой коллизии и табличкой имени.
+- **Клиент грузит модели.** `client/scripts/entity_view_manager.gd` берёт
+  `base_character.glb` для игроков и `boss_character.glb` для мини-босса
+  (тот рисуется босс-шейдером `client/shaders/character_boss.gdshader`).
+  Модели используются с качества MEDIUM; на LOW клиент рисует процедурное
+  тело.
+- **Зацикливание клипов.** В формате glTF нет флага повтора, поэтому после
+  загрузки `client/scripts/character_mesh_builder.gd` включает цикл клипам
+  Idle, Walk и Run: иначе персонаж замирал после первого прохода.
+- **Процедурный фолбэк сохранён.** Если файла модели нет, клиент пишет
+  предупреждение `Character model not found ...; using procedural mesh` и
+  рисует процедурное тело — как и раньше.
+- **Принудительное качество графики.** `client/scripts/graphics_quality.gd`
+  принимает `--graphics-quality=` и `MMORPG3D_GRAPHICS_QUALITY`, чтобы
+  модель можно было проверить на машине с неизвестным адаптером.
+- **Тест.** `tests/unit/character_model_assets_test.gd` проверяет, что обе
+  модели на месте, что это корректные glTF-файлы с клипами Idle, Walk, Run и
+  Attack, что клиент грузит их своим загрузчиком и со своим шейдером, что
+  мини-босс рисуется boss-моделью, а обычный моб — процедурным телом, и что
+  процедурный фолбэк работает при отсутствующем файле.
+
+### Как пересобрать модель
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/export_character.ps1
+```
+
+Скрипт сам находит Godot (`GODOT_BIN`, затем `PATH`, затем первый Godot
+4.7 в `D:\Dev`), собирает обе модели и обновляет кэш импорта. Отдельно
+обновить кэш импорта можно так:
+
+```powershell
+godot --headless --path D:\Dev\mmorpg3d --import
+```
+
+Кадр клиента с моделью снимается так:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/capture_client_window.ps1
+```
+
+### Проверки (фактический вывод, Godot 4.7.2)
+
+- Unit-тесты: `UNIT_TESTS_OK`, exit code 0. Предупреждений ровно 2, и оба
+  намеренные: это проверка процедурного фолбэка на заведомо отсутствующем
+  файле (`character_mesh_builder_test.gd` и `character_model_assets_test.gd`).
+  Набор вырос до 36 тестов.
+- Интеграционные сценарии: 11 штук, у всех маркер и exit code 0, ошибок
+  скриптов 0, `FAILED_SCENES=0`:
+  `COMBAT_LOOPBACK_OK`, `CLIENT_UI_LOOPBACK_OK`, `QUEST_LOOPBACK_OK`,
+  `TRADE_LOOPBACK_OK`, `CHAT_LOOPBACK_OK`, `LANDSCAPE_LOOPBACK_OK`,
+  `HUB_CONTENT_LOOPBACK_OK`, `PERSISTENCE_LOOPBACK_OK`,
+  `ZONE_CONTENT_LOOPBACK_OK`, `KEEPALIVE_LOOPBACK_OK`,
+  `AUTH_LOOPBACK_OK`.
+- Живая связка: сервер в режиме `memory` на порту 7788, клиент с окном
+  (Vulkan, AMD Radeon RX 580, качество MEDIUM). В stderr клиента нет ни
+  `Character model not found`, ни `no recognized animation clips`, ни
+  `no AnimationPlayer`; единственное предупреждение — ожидаемое
+  `The stored character is unknown to the server, starting a new character`,
+  потому что сервер в памяти.
+- Кадр: `docs/images/character-model-client.png`. На нём персонаж игрока
+  нарисован моделью (руки и наплечники есть, у NPC их нет — NPC остаются
+  процедурными), а мини-босс нарисован boss-моделью с босс-шейдером.
+
+### Что осталось
+
+- Обычные мобы (слизни, волки) и NPC по-прежнему рисуются процедурно: их
+  форма приходит из реестра, а отдельных моделей для них нет.
+- У моделей нет скелета: клипы анимации крутят пивоты (плечо, бедро, шея),
+  а не кости. Для настоящей ритм-анимации понадобится скелет в модели.
+- Модели не масштабируются под произвольный рост сущности: босс-модель
+  рассчитана на высоту 1.8, как в реестре.
+- Кадр снят одной картинкой: интерактив (атака, движение, смена зоны) с
+  моделью вручную не проигрывался.
+

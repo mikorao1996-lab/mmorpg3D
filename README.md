@@ -28,17 +28,49 @@ godot --path D:\Dev\mmorpg3D --editor
 
 The main client scene is `client/scenes/main.tscn`.
 
-The client uses procedural character meshes with toon shading and automatically
-selects LOW, MEDIUM, or HIGH graphics quality based on the graphics adapter.
-Set `mmorpg3d/graphics/quality` in `project.godot` to `"low"`, `"medium"`,
-`"high"`, or `"auto"` to override the automatic selection.
-To use an animated Quaternius character, place a Godot-importable glTF file at
-`assets/characters/base_character.glb`; without it, the client uses the
-procedural model. The model file must include an `AnimationPlayer` with
-recognized animation clips; separate animation-library files need to be
-retargeted and combined with the model first. The [Universal Base Characters](https://quaternius.com/packs/universalbasecharacters.html)
-and [Universal Animation Library](https://quaternius.com/packs/universalanimationlibrary.html)
-are CC0.
+The client draws the characters with the models of the project and keeps
+a procedural character as the fallback. It also selects LOW, MEDIUM, or HIGH
+graphics quality automatically, based on the graphics adapter. Set
+`mmorpg3d/graphics/quality` in `project.godot` to `"low"`, `"medium"`,
+`"high"`, or `"auto"` to override the automatic selection, or force it for
+one run with the argument `--graphics-quality=` or the environment variable
+`MMORPG3D_GRAPHICS_QUALITY`.
+
+![The client of the project with the character model](./docs/images/character-model-client.png)
+
+### The art pipeline
+
+The models of the characters are the work of the project itself: nothing is
+downloaded, and no external model is used, so the files carry no license
+questions.
+
+- `assets/characters/base_character.glb` — the model of the players;
+- `assets/characters/boss_character.glb` — the model of the mini-boss, which
+  the client draws with the boss shader.
+
+The models are built by a tool, so they can be rebuilt at any time:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/export_character.ps1
+```
+
+The script builds the models in the headless mode of Godot
+(`tools/character_export/export_character.gd`), writes the glTF binary files
+into `assets/characters`, and refreshes the import cache of Godot, because
+the client loads the models as imported resources. The body of the model comes
+from the same builder that draws the procedural character
+(`client/scripts/character_mesh_builder.gd`), and the exporter adds the
+details and the animation clips `Idle`, `Walk`, `Run`, and `Attack`,
+which the client plays through `client/scripts/character_animator.gd`.
+
+The client uses the models from the quality `MEDIUM` up: on `LOW` it draws
+the procedural body, because the model is heavier than the plain cylinders.
+When a model file is not there, the client writes a warning and falls back to
+the procedural character, so the game still runs without the models.
+
+A fresh copy of the project has no import cache of Godot yet. The editor
+imports the models on the first start, and the script above does the same for
+a headless run, so the client finds the models as imported resources.
 
 ## Running the server and the client
 

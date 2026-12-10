@@ -16,6 +16,7 @@ const CharacterAnimatorType: GDScript = preload("res://client/scripts/character_
 const GraphicsQualityType: GDScript = preload("res://client/scripts/graphics_quality.gd")
 
 const CHARACTER_GLB_PATH: String = "res://assets/characters/base_character.glb"
+const BOSS_CHARACTER_GLB_PATH: String = "res://assets/characters/boss_character.glb"
 
 const NAMEPLATE_WIDTH: float = 1.1
 const NAMEPLATE_HEIGHT: float = 0.11
@@ -235,14 +236,34 @@ func ensure_mob_view(mob_id: String) -> void:
 		if is_boss
 		else Color(0.22, 0.58, 0.28)
 	)
-	var built: Dictionary = CharacterMeshBuilderType.build_character(
-		mob_view,
-		mob_color,
-		is_boss,
-		_quality,
-		body_height,
-		body_radius,
+	# The mini-boss has its own model, so the client can tell it from the
+	# ordinary mobs by its shape and not only by the color of the shader. The
+	# procedural body stays the fallback when the model file is not there.
+	var use_boss_glb: bool = (
+		is_boss
+		and _quality >= CharacterMeshBuilderType.Quality.MEDIUM
+		and ResourceLoader.exists(BOSS_CHARACTER_GLB_PATH)
 	)
+	var built: Dictionary
+	if use_boss_glb:
+		built = CharacterMeshBuilderType.build_glb_character(
+			mob_view,
+			BOSS_CHARACTER_GLB_PATH,
+			mob_color,
+			true,
+			_quality,
+			body_height,
+			body_radius,
+		)
+	else:
+		built = CharacterMeshBuilderType.build_character(
+			mob_view,
+			mob_color,
+			is_boss,
+			_quality,
+			body_height,
+			body_radius,
+		)
 	mob_view.set_meta("character_material", built["material"])
 	_root.add_child(mob_view)
 	mob_views[mob_id] = mob_view

@@ -71,6 +71,13 @@ server session.
   (`project.godot:18`).
 - `client/shaders/` — the shaders of the terrain, the water, the foliage, and
   the characters.
+- `client/scripts/character_mesh_builder.gd` — the body of a character. It
+  builds the procedural body and it loads the models of `assets/characters/`,
+  with the procedural body as the fallback
+  (`client/scripts/character_mesh_builder.gd:109`).
+- `assets/characters/` — the models of the characters: `base_character.glb`
+  for the players and `boss_character.glb` for the mini-boss. The files are
+  built by the project itself, they are not downloaded.
 
 ### server/ — the headless server
 
@@ -112,6 +119,18 @@ server session.
 mode, and `tools/run_client.ps1` starts the client against a running server,
 with or without a window. Both scripts resolve the Godot executable and pass
 the values through the environment, so the two sides agree without a rebuild.
+
+`tools/export_character.ps1` builds the models of the characters. It runs
+`tools/character_export/export_character.gd` in the headless mode of Godot:
+the script builds the body with the same builder as the client
+(`client/scripts/character_mesh_builder.gd`), adds the details and the
+animation clips, and writes the glTF binary files into `assets/characters/`.
+After the export the script refreshes the import cache of Godot, because the
+client loads the models as imported resources.
+
+`tools/capture_client_window.ps1` saves a picture of the window of the client.
+It is the visual check of the art pipeline: the picture shows the character of
+the model of the project.
 
 ### native/postgres — the database driver
 

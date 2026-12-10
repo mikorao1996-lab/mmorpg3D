@@ -34,6 +34,9 @@ const KeepaliveTest: GDScript = preload("res://tests/unit/keepalive_test.gd")
 const CharacterMeshBuilderTest: GDScript = preload(
 	"res://tests/unit/character_mesh_builder_test.gd"
 )
+const CharacterModelAssetsTest: GDScript = preload(
+	"res://tests/unit/character_model_assets_test.gd"
+)
 const CharacterAnimatorTest: GDScript = preload(
 	"res://tests/unit/character_animator_test.gd"
 )
@@ -140,6 +143,9 @@ func _initialize() -> void:
 		quit(1)
 		return
 	if not CharacterMeshBuilderTest.new().run():
+		quit(1)
+		return
+	if not CharacterModelAssetsTest.new().run():
 		quit(1)
 		return
 	if not CharacterAnimatorTest.new(root).run():

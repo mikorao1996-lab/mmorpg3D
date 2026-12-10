@@ -6,6 +6,9 @@ const BossShaderType: Shader = preload("res://client/shaders/character_boss.gdsh
 
 enum Quality { LOW, MEDIUM, HIGH }
 
+# The clips of a character model that repeat while the character is alive.
+const AMBIENT_CLIP_NAMES: PackedStringArray = ["idle", "walk", "run"]
+
 
 static func build_character(
 	parent: Node3D,
@@ -173,6 +176,11 @@ static func build_glb_character(
 		elif child is AnimationPlayer and animation_player == null:
 			animation_player = child
 
+	# The glTF format has no flag for a repeating clip, so the clips of the
+	# model come back as single passes. The ambient clips are turned into
+	# loops here, so the character keeps breathing and walking on its own.
+	_enable_ambient_looping(animation_player)
+
 	if parent != null:
 		parent.add_child(root)
 	return {
@@ -181,6 +189,19 @@ static func build_glb_character(
 		"skeleton": skeleton,
 		"animation_player": animation_player,
 	}
+
+
+## Turns the ambient clips of a model into loops.
+static func _enable_ambient_looping(animation_player: AnimationPlayer) -> void:
+	if animation_player == null:
+		return
+	for clip_name: StringName in animation_player.get_animation_list():
+		if not AMBIENT_CLIP_NAMES.has(str(clip_name).to_lower()):
+			continue
+		var animation: Animation = animation_player.get_animation(clip_name)
+		if animation == null:
+			continue
+		animation.loop_mode = Animation.LOOP_LINEAR
 
 
 static func _build_glb_fallback(
