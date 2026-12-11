@@ -1253,6 +1253,13 @@ Linux builds require a C++ toolchain, SCons, `pkg-config`, and `libpq-dev`:
 python3 -m SCons -C native/postgres platform=linux target=template_debug arch=x86_64
 ```
 
+A machine without a Linux toolchain can get both modules from the GitHub
+Actions workflow `Build Linux native modules`. Run it manually with
+`workflow_dispatch`, download the artifact `linux-native-x86_64`, and copy its
+files into `native/crypto/bin/linux/` and `native/postgres/bin/linux/` of the
+deployment. The workflow builds both `template_debug` and `template_release`
+and checks that every library declared in the `.gdextension` files exists.
+
 The PostgreSQL tests use the local cluster of the machine: PostgreSQL 18.1 in
 `C:\Program Files\PostgreSQL\18`, the service `postgresql-X64-18` on the port
 `5432`, and the database `mmorpg3d`. The role `mmorpg3d_app` owns the

@@ -1,0 +1,66 @@
+name: Build Linux native modules
+
+# The Linux GDExtension binaries are build artifacts and are not committed.
+# This workflow builds them on a clean Linux runner, so a deployment does not
+# need a local Linux toolchain. The artifacts are named after the paths in
+# native/crypto/crypto.gdextension and native/postgres/postgres.gdextension,
+# so they can be copied straight into the repository tree.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout with the godot-cpp submodule
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libpq-dev
+          python -m pip install --upgrade pip scons
+
+      - name: Build the crypto module
+        run: |
+          for target in template_debug template_release; do
+            python -m SCons -C native/crypto \
+              platform=linux target="$target" arch=x86_64
+          done
+
+      - name: Build the PostgreSQL driver
+        run: |
+          for target in template_debug template_release; do
+            python -m SCons -C native/postgres \
+              platform=linux target="$target" arch=x86_64
+          done
+
+      - name: Check the declared libraries
+        run: |
+          set -eu
+          for library in \
+            native/crypto/bin/linux/libmmorpg3d_crypto.linux.template_debug.x86_64.so \
+            native/crypto/bin/linux/libmmorpg3d_crypto.linux.template_release.x86_64.so \
+            native/postgres/bin/linux/libmmorpg3d_postgres.linux.template_debug.x86_64.so \
+            native/postgres/bin/linux/libmmorpg3d_postgres.linux.template_release.x86_64.so
+          do
+            test -s "$library"
+            echo "Built $library"
+          done
+
+      - name: Upload the Linux libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-native-x86_64
+          path: |
+            native/crypto/bin/linux/*.so
+            native/postgres/bin/linux/*.so
+          if-no-files-found: error
