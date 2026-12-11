@@ -84,6 +84,7 @@ func register_async(login: String, password: String) -> Dictionary:
 			"password": password,
 			"salt_hex": _new_salt_hex(),
 			"iterations": PasswordHasherType.DEFAULT_ITERATIONS,
+			"algo": PasswordHasherType.primary_algorithm(),
 		},
 		"context": {"kind": PENDING_REGISTER, "login": trimmed_login},
 	}
@@ -383,9 +384,7 @@ func _is_allowed_login_character(character: String) -> bool:
 ## The salt is made in the thread of the server, so the random numbers of
 ## the engine stay in that thread.
 func _new_salt_hex() -> String:
-	return Crypto.new().generate_random_bytes(
-		PasswordHasherType.SALT_SIZE_BYTES,
-	).hex_encode()
+	return PasswordHasherType.new_salt_hex(PasswordHasherType.primary_algorithm())
 
 
 ## The result of a refusal.

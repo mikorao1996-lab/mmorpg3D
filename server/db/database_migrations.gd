@@ -17,6 +17,10 @@ const MIGRATIONS: Array[Dictionary] = [
 		"version": 4,
 		"file": "res://server/db/migrations/0004_account_logins.sql",
 	},
+	{
+		"version": 5,
+		"file": "res://server/db/migrations/0005_pgcrypto.sql",
+	},
 ]
 
 

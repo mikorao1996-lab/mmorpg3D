@@ -683,9 +683,11 @@ interest of the spawn point.
 The load itself is cheap: 50 clients in the world cost the server about a
 sixth of a core and about 100 MB, and the rate of the snapshots does not fall
 over the time of the run. The expensive part is the login. The server hashes
-the password of the character with PBKDF2-HMAC-SHA256 (600 000 iterations,
-about 1.8 seconds) and runs three scalar multiplications of X25519 for the
-key exchange (about 146 ms each, about 440 ms for the handshake).
+the password of the character with Argon2id (19 MiB of memory, three passes,
+about 60 ms) and runs three scalar multiplications of X25519 for the
+key exchange (about 146 ms each, about 440 ms for the handshake). The rows of
+the accounts that were written before Argon2id are still checked with
+PBKDF2-HMAC-SHA256 (600 000 iterations, about 1.8 seconds).
 
 That arithmetic runs in the worker pool of the server
 (`server/net/crypto_worker_pool.gd`), not in the main thread: the main
@@ -803,13 +805,15 @@ The three numbers of the check:
   the loss of the connection is still unnoticed (the median is 5.8 units,
   the maximum is 6.2). The character now stops after 1.5 seconds without
   input, and before that fix the divergence was 25 units.
-- **The bottleneck is the password.** The reconnect takes about ten seconds,
-  and it is not the transport: the bot opens the new socket in half a
-  second. The time goes into the hash of the password of the account
-  (PBKDF2-HMAC-SHA256, 600 000 iterations) in the worker pool of the
-  server: 25 bots come back at the same moment, and the pool serves them one
-  after the other. The timeout of the transport of the server (5 to 10
-  seconds) and the release of the stale session add the rest.
+- **The bottleneck was the password.** The reconnect takes about nine
+  seconds, and it is not the transport: the bot opens the new socket in half
+  a second. The time goes into the hash of the password of the account in
+  the worker pool of the server: 25 bots come back at the same moment, and
+  the pool serves them one after the other. With Argon2id the hash of the
+  password costs about 60 milliseconds instead of about 1.8 seconds, and the
+  median of the reconnect fell from 10222 ms to 9136 ms. The timeout of the
+  transport of the server (5 to 10 seconds) and the release of the stale
+  session add the rest.
 
 The same scenario before the fix of this branch (6 bots, the same script)
 shows what was broken: none of the bots came back, every one of them was
@@ -892,14 +896,17 @@ export. Nothing has to be built by hand before the export.
 
 ### The native cryptography of the server
 
-The handshake of the server costs about two seconds of arithmetic: the hash
-of the password with PBKDF2-HMAC-SHA256 (600 000 iterations) and three
-scalar multiplications of X25519. The project carries two implementations of
-that arithmetic: the GDScript of the project (`shared/protocol/x25519.gd`
-and `server/crypto/crypto_backend.gd`) and a native module of C++ in
-`native/crypto`, which is constant time and much faster. Both give the same
-bytes, so the choice of the backend does not change the protocol of version
-12 and does not change the hashes in the database.
+The handshake of the server costs about half a second of arithmetic: the hash
+of the password with Argon2id (19 MiB of memory, three passes) or with
+PBKDF2-HMAC-SHA256 (600 000 iterations) for the rows of the accounts that were
+written before Argon2id, and three scalar multiplications of X25519. The
+project carries two implementations of that arithmetic: the GDScript of the
+project (`shared/protocol/x25519.gd` and `server/crypto/crypto_backend.gd`) and
+a native module of C++ in `native/crypto`, which is constant time and much
+faster. Both give the same bytes of PBKDF2, so the choice of the backend does
+not change the protocol of version 12 and does not change the hashes in the
+database. Argon2id needs the native module, so a server without the build of
+the module falls back to PBKDF2 and writes the algorithm of the row.
 
 `tools/build_server.ps1` builds the module before the export, with the same
 call it uses for the driver of PostgreSQL:
@@ -952,6 +959,70 @@ does not fall down:
 [INFO] Crypto backend: gdscript (asked for: native)
 [ERROR] The native crypto module is not there; the server uses the GDScript implementation
 ```
+
+### The algorithm of the hashes of the passwords
+
+The server never stores a password. It stores the hash of it, the salt that
+was used for the hash, and the name of the algorithm in the column
+`accounts.password_algo`, so a row is always checked with the algorithm it
+was written with.
+
+| Algorithm | What it is | When it is used |
+|---|---|---|
+| `argon2id` | Argon2id of RFC 9106: 19 MiB of memory, three passes, one lane, a salt of 16 bytes and a tag of 32 bytes | for every new hash of a password |
+| `pbkdf2_sha256` | PBKDF2-HMAC-SHA256 with 600 000 iterations and a salt of 32 bytes | for the rows that were written before Argon2id, and for every new hash when the native module of the project is not there |
+
+The hash carries its own parameters, so a row does not depend on the settings
+of the server to be read:
+
+```
+argon2id$v=19$m=19456,t=3,p=1$<salt>$<hash>
+pbkdf2_sha256$600000$<hash>
+```
+
+The Argon2id of the project lives in the native module of the cryptography
+(`native/crypto/src/argon2.cpp` and `native/crypto/src/blake2b.cpp`), because
+the `pgcrypto` of PostgreSQL 18 knows the old functions of the hashing
+(`des`, `xdes`, `md5`, `bf`, `sha256crypt`, `sha512crypt`) and not Argon2id:
+the salt `$argon2id$...` of that extension is taken for the salt of `des` and
+gives a hash of thirteen characters. The extension itself belongs to the
+database of the project and is installed by the migration
+`server/db/migrations/0005_pgcrypto.sql`.
+
+A server without the build of the native module does not fall down: it writes
+the hashes of PBKDF2 and the algorithm of the row says so. The rows of
+Argon2id cannot be checked without the module, so the module belongs to the
+build of the server.
+
+The checks of the algorithm are in `tests/unit/password_algorithm_test.gd`
+(the choice of the algorithm, the two formats, the old hash of PBKDF2, and
+the fallback) and in `tests/unit/password_hash_test.gd` (the format of the
+hash of PBKDF2).
+
+#### The measurement of the login and of the reconnect
+
+The same run as the baseline (`tools/run_load_test.ps1`, 50 bots, 25 of them
+lose the connection, 120 seconds of the load, PostgreSQL of the machine):
+
+| Metric | PBKDF2 (the baseline) | Argon2id |
+|---|---|---|
+| Hello (the password and the character), median | 451 ms | **84 ms** |
+| Handshake, median | 931 ms | **559 ms** |
+| Handshake, p95 | 979 ms | **606 ms** |
+| Reconnect, median | 10222 ms | **9136 ms** |
+| Reconnect, p95 | 10769 ms | **9269 ms** |
+| Reconnect, worst | 11125 ms | **9284 ms** |
+| Reconnect, state and identity kept | 25 of 25 | 25 of 25 |
+| Server CPU, load phase, mean | 39.7 % | **31.4 %** |
+| Server CPU, load phase, peak | 616.6 % | **213.3 %** |
+| Server memory, peak | 117.5 MB | 206.7 MB |
+
+The price of the memory hard function is the memory: every hash of Argon2id
+takes 19 MiB of the memory of the server while it runs, and the pool of the
+threads of the handshake hashes up to six passwords at the same time. The
+peak of the memory of the server grew from 117.5 MB to 206.7 MB, and the
+peak of the CPU of the login phase fell from 616.6 % to 213.3 %, because the
+arithmetic of the hash is much shorter.
 
 ### The check of the persistence of a character
 

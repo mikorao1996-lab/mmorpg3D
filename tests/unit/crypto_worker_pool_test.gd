@@ -83,11 +83,13 @@ func _check_job_runs_in_another_thread() -> bool:
 		pool.call("shutdown")
 		return false
 	var main_thread_id: int = OS.get_thread_caller_id()
-	var salt_hex: String = "00".repeat(PasswordHasherType.SALT_SIZE_BYTES)
+	var algo: String = PasswordHasherType.primary_algorithm()
+	var salt_hex: String = "00".repeat(PasswordHasherType.salt_size_bytes(algo))
 	var job_id: int = int(pool.call("submit", CryptoJobsType.KIND_HASH_PASSWORD, {
 		"password": "a-password",
 		"salt_hex": salt_hex,
 		"iterations": TEST_ITERATIONS,
+		"algo": algo,
 	}))
 	var result: Dictionary = _wait_for_result(pool, job_id)
 	if result.is_empty():
@@ -103,6 +105,7 @@ func _check_job_runs_in_another_thread() -> bool:
 		"a-password",
 		salt_hex,
 		TEST_ITERATIONS,
+		algo,
 	)
 	var hashed: String = str(result.get("result", {}).get("hash", ""))
 	if hashed != str(expected.get("hash", "")):

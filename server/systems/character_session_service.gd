@@ -446,6 +446,7 @@ func _prepare_password_stage(
 				"password": password,
 				"salt_hex": _new_salt_hex(),
 				"iterations": PasswordHasherType.DEFAULT_ITERATIONS,
+				"algo": PasswordHasherType.primary_algorithm(),
 			},
 			"context": {"stage": STAGE_HASH},
 		}
@@ -560,9 +561,7 @@ func _empty_result() -> Dictionary:
 ## The salt is made in the thread of the server, so the random numbers of
 ## the engine stay in that thread.
 func _new_salt_hex() -> String:
-	return Crypto.new().generate_random_bytes(
-		PasswordHasherType.SALT_SIZE_BYTES,
-	).hex_encode()
+	return PasswordHasherType.new_salt_hex(PasswordHasherType.primary_algorithm())
 
 
 ## Stores the progress of a character.
@@ -945,6 +944,7 @@ func _prepare_password_change(
 			"algo": str(account.get("password_algo", "")),
 			"salt_hex": _new_salt_hex(),
 			"iterations": PasswordHasherType.DEFAULT_ITERATIONS,
+			"new_algo": PasswordHasherType.primary_algorithm(),
 		},
 		"context": {"character_id": character_id},
 	}
