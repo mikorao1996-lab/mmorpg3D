@@ -502,6 +502,16 @@ It holds the check of the language of the interface as well
 language the interface shows, and the list of the languages on the screen of
 the sign-in.
 
+It holds the check of the algorithm of the hashes of the passwords
+(`tests/unit/password_algorithm_test.gd`): the choice of Argon2id for a new
+hash, the two formats of the row, the old hash of PBKDF2 with its 600 000
+iterations, and the fallback to PBKDF2 without the native module.
+
+It holds the check of the liveness of a session
+(`tests/unit/session_liveness_test.gd`): a live session, the threshold of the
+silence, the wait of the answer, a session that is gone without an answer, an
+answered session that keeps its character, and the forgetting of a peer.
+
 ## Network integration check
 
 ```powershell
@@ -778,32 +788,42 @@ holds the times of its own reconnect.
 
 The run below is against the live PostgreSQL 18.1 of the machine: 50 bots,
 25 of them lost their connection in the middle of the load, on Windows with
-28 logical processors and 16 GB of memory. The second column is the run of
+28 logical processors and 16 GB of memory. The first column is the run of
 the same scenario before the fix of the detection of the loss of the
 connection, measured in the same worktree, against the same database, on
-the same machine. The third column is the published base of the project.
+the same machine. The second and the third columns are the runs of the two
+branches, each against its own base, and the last column is the run of the
+merged `main`, where Argon2id and the fast detection of the loss of the
+connection are together.
 
-| Metric | Before | After | Base of the project |
-|---|---|---|---|
-| Bots | 50 | 50 | 50 |
-| Bots that dropped the connection | 25 | 25 | 25 |
-| Bots that came back | 25 (100 %) | **25 (100 %)** | 25 (100 %) |
-| Reconnect, median | 10280 ms | **3998 ms** | 9136 ms |
-| Reconnect, p95 | 10765 ms | **4785 ms** | 9269 ms |
-| Reconnect, worst | 11155 ms | **4904 ms** | 9284 ms |
-| Release of the character by the server, median | 6262 ms | **2601 ms** | — |
-| New connection of the client, median | 510 ms | 514 ms | — |
-| Exchange of the keys, median | 8456 ms | **948 ms** | — |
-| Handshake of the world, median | 10280 ms | **3998 ms** | 559 ms |
-| First snapshot of the world, median | 10341 ms | 4043 ms | — |
-| Refusals of the server (`character_in_use`) | 0 | 71 | 0 |
-| State kept | 25 of 25 | **25 of 25** | 25 of 25 |
-| Identity kept | 25 of 25 | **25 of 25** | 25 of 25 |
-| Handshake of the login, median | 934 ms | 928 ms | 559 ms |
-| Hello, median | 451 ms | 450 ms | 84 ms |
-| Server CPU, load phase, mean / peak | 39.6 % / 620.2 % | 42.7 % / 623.9 % | 31.4 % |
-| Server memory, peak | 118.1 MB | 112 MB | 206.7 MB |
-| Snapshots per bot | 9.54 Hz | 9.79 Hz | — |
+| Metric | Baseline (PBKDF2) | Argon2id branch | reconnect-speed branch | Merged main |
+|---|---|---|---|---|
+| Bots | 50 | 50 | 50 | 50 |
+| Bots that dropped the connection | 25 | 25 | 25 | 25 |
+| Bots that came back | 25 (100 %) | 25 (100 %) | 25 (100 %) | **25 (100 %)** |
+| Reconnect, median | 10280 ms | 9136 ms | 3998 ms | **3110 ms** |
+| Reconnect, p95 | 10765 ms | 9269 ms | 4785 ms | **3294 ms** |
+| Reconnect, worst | 11155 ms | 9284 ms | 4904 ms | **3295 ms** |
+| Release of the character by the server, median | 6262 ms | — | 2601 ms | **2588 ms** |
+| New connection of the client, median | 510 ms | 501 ms | 514 ms | **512 ms** |
+| Exchange of the keys, median | 8456 ms | — | 948 ms | **920 ms** |
+| Handshake of the world, median | 10280 ms | — | 3998 ms | **3110 ms** |
+| First snapshot of the world, median | 10341 ms | — | 4043 ms | **3200 ms** |
+| Refusals of the server (`character_in_use`) | 0 | 0 | 71 | 70 |
+| State kept | 25 of 25 | 25 of 25 | 25 of 25 | **25 of 25** |
+| Identity kept | 25 of 25 | 25 of 25 | 25 of 25 | **25 of 25** |
+| Handshake of the login, median | 934 ms | 559 ms | 928 ms | **572 ms** |
+| Hello, median | 451 ms | 84 ms | 450 ms | **85 ms** |
+| Server CPU, load phase, mean / peak | 39.6 % / 620.2 % | 31.4 % / 213.3 % | 42.7 % / 623.9 % | **34.2 % / 153.6 %** |
+| Server memory, peak | 118.1 MB | 206.7 MB | 112 MB | 204.5 MB |
+| Snapshots per bot | 9.54 Hz | 9.58 Hz | 9.79 Hz | 9.84 Hz |
+
+The baseline column is the run of the same scenario before both fixes, taken
+in the worktree of the `reconnect-speed` branch with the same
+instrumentation, against the same database, on the same machine. The Argon2id
+branch compared itself with its own PBKDF2 run (reconnect 10222 ms, hello
+451 ms, CPU 39.7 % in average and 616.6 % at the peak, memory 117.5 MB), so
+its numbers and the baseline column differ by the run, not by the scenario.
 
 The four numbers of the check:
 
@@ -834,8 +854,15 @@ The four numbers of the check:
   and the new connection of the bot then waited in vain for the old session,
   so the exchange of the keys took 8.5 seconds. Now the server releases the
   character after 2.6 seconds of silence, and the whole reconnect takes four.
+- **Both bottlenecks are gone in the merged `main`.** The run of the merged
+  `main` has Argon2id and the fast detection together, and the reconnect
+  takes 3.11 seconds: the hello of the login stays at 85 ms, the character
+  is released after 2.59 seconds, and the reconnect of the merged `main` is
+  faster than the run of either branch alone (9136 ms for Argon2id, 3998 ms
+  for the fast detection).
 - **The refusals are expected.** The server refused 71 handshakes with
-  `character_in_use`: the bot retries its handshake every half a second
+  `character_in_use` in the run of the branch and 70 in the run of the merged
+  `main`: the bot retries its handshake every half a second
   until the old session is released, and the server refuses the character
   that is still in use. The refusal is the correct answer, it is cheap (it
   happens before the check of the password), and it does not rotate the
@@ -856,19 +883,20 @@ Session release: character=<uuid> peer=<id> reason=<reason> at_unix=<seconds> si
 The stages of the run against the live PostgreSQL, measured from the moment
 the bot lost its connection:
 
-| Stage | Before | After |
-|---|---|---|
-| The client opens the new connection | 510 ms | 514 ms |
-| The server releases the character | 6262 ms | 2601 ms |
-| The exchange of the keys ends | 8456 ms | 948 ms |
-| The handshake of the world is accepted | 10280 ms | 3998 ms |
-| The first snapshot of the world arrives | 10341 ms | 4043 ms |
+| Stage | Before | After | Merged main |
+|---|---|---|---|
+| The client opens the new connection | 510 ms | 514 ms | 512 ms |
+| The server releases the character | 6262 ms | 2601 ms | 2588 ms |
+| The exchange of the keys ends | 8456 ms | 948 ms | 920 ms |
+| The handshake of the world is accepted | 10280 ms | 3998 ms | 3110 ms |
+| The first snapshot of the world arrives | 10341 ms | 4043 ms | 3200 ms |
 
 The server released every character with the reason `no_answer`: the client
 did not answer the question of the server, so its socket was dead. The
 release happened 2.60 to 2.73 seconds after the loss of the connection, which
 is the threshold of the silence of 1.5 seconds plus the wait of 1.2 seconds
-for the answer.
+for the answer. The run of the merged `main` released all 25 characters the
+same way, in 2.59 to 2.74 seconds, and asked the clients 72 questions.
 
 #### The detection of the loss of the connection
 
@@ -894,6 +922,23 @@ The limit of the peers of ENet grew from 50 to 128. With 50 bots and 25
 reconnects the server refused the new connections while the old peers were
 still held, and the refusal of ENet cost about 7.5 seconds of every
 reconnect.
+
+The limit lives in the code and not in the game data: `MAX_CLIENTS` in
+`server/net/server_listener.gd:41` is the second argument of
+`peer.create_server(port, MAX_CLIENTS, 2, 0, 0)`. The registries of
+`resources/data/*.json` hold the game world and were not touched by the
+change, so nothing in the data of the game depends on the number of the
+peers of the server.
+
+Why 50 was not enough: the scenario holds 50 bots in the world, and every
+second one of them opens a second connection before the server has noticed
+the loss of the old one. At the peak the server carries 50 old peers and 25
+new ones at the same time, that is 75 connections, and the limit of 50 cut
+them off. The limit of 128 leaves room for that moment with a margin: 50
+bots that all reconnect at once need 100 peers, and the limit of 128 takes
+them. The refusal was not a defect of the protocol but a refusal of the
+transport, so the fix is a capacity and not a change of the rules of the
+game.
 
 The same scenario before the fix of this branch (6 bots, the same script)
 shows what was broken: none of the bots came back, every one of them was
@@ -973,6 +1018,13 @@ export. Nothing has to be built by hand before the export.
 - The live PostgreSQL was measured with the load test of the bots in the mode
   `postgres` and in the mode `memory`, but the deployment of the exported
   server under the full load was not measured.
+- The game HUD is not finished: the ping and the jitter are not shown to the
+  player.
+- The X25519 of the GDScript of the project is not constant in time. The
+  native module is, and the server uses it.
+- The 67 test accounts of the live database are not cleaned up. They belong
+  to the earlier runs and to other work, so they were left alone; the accounts
+  of the runs of this project were deleted after the run.
 
 ### The native cryptography of the server
 
@@ -984,7 +1036,7 @@ project carries two implementations of that arithmetic: the GDScript of the
 project (`shared/protocol/x25519.gd` and `server/crypto/crypto_backend.gd`) and
 a native module of C++ in `native/crypto`, which is constant time and much
 faster. Both give the same bytes of PBKDF2, so the choice of the backend does
-not change the protocol of version 12 and does not change the hashes in the
+not change the protocol of version 13 and does not change the hashes in the
 database. Argon2id needs the native module, so a server without the build of
 the module falls back to PBKDF2 and writes the algorithm of the row.
 
@@ -1062,12 +1114,14 @@ pbkdf2_sha256$600000$<hash>
 
 The Argon2id of the project lives in the native module of the cryptography
 (`native/crypto/src/argon2.cpp` and `native/crypto/src/blake2b.cpp`), because
-the `pgcrypto` of PostgreSQL 18 knows the old functions of the hashing
+the `pgcrypto` 1.4 of PostgreSQL 18 knows the old functions of the hashing
 (`des`, `xdes`, `md5`, `bf`, `sha256crypt`, `sha512crypt`) and not Argon2id:
-the salt `$argon2id$...` of that extension is taken for the salt of `des` and
-gives a hash of thirteen characters. The extension itself belongs to the
-database of the project and is installed by the migration
-`server/db/migrations/0005_pgcrypto.sql`.
+`gen_salt('argon2id')` answers `Unknown salt algorithm`, and the salt
+`$argon2id$...` of that extension is taken for the salt of `des` and gives a
+hash of thirteen characters. The extension itself belongs to the database of
+the project and is installed by the migration
+`server/db/migrations/0005_pgcrypto.sql`; it is enabled in the live database
+of the machine, but it does not compute Argon2id.
 
 A server without the build of the native module does not fall down: it writes
 the hashes of PBKDF2 and the algorithm of the row says so. The rows of
@@ -1084,18 +1138,18 @@ hash of PBKDF2).
 The same run as the baseline (`tools/run_load_test.ps1`, 50 bots, 25 of them
 lose the connection, 120 seconds of the load, PostgreSQL of the machine):
 
-| Metric | PBKDF2 (the baseline) | Argon2id |
-|---|---|---|
-| Hello (the password and the character), median | 451 ms | **84 ms** |
-| Handshake, median | 931 ms | **559 ms** |
-| Handshake, p95 | 979 ms | **606 ms** |
-| Reconnect, median | 10222 ms | **9136 ms** |
-| Reconnect, p95 | 10769 ms | **9269 ms** |
-| Reconnect, worst | 11125 ms | **9284 ms** |
-| Reconnect, state and identity kept | 25 of 25 | 25 of 25 |
-| Server CPU, load phase, mean | 39.7 % | **31.4 %** |
-| Server CPU, load phase, peak | 616.6 % | **213.3 %** |
-| Server memory, peak | 117.5 MB | 206.7 MB |
+| Metric | PBKDF2 (the baseline) | Argon2id | Merged main |
+|---|---|---|---|
+| Hello (the password and the character), median | 451 ms | **84 ms** | **85 ms** |
+| Handshake, median | 931 ms | **559 ms** | **572 ms** |
+| Handshake, p95 | 979 ms | **606 ms** | **605 ms** |
+| Reconnect, median | 10222 ms | **9136 ms** | **3110 ms** |
+| Reconnect, p95 | 10769 ms | **9269 ms** | **3294 ms** |
+| Reconnect, worst | 11125 ms | **9284 ms** | **3295 ms** |
+| Reconnect, state and identity kept | 25 of 25 | 25 of 25 | 25 of 25 |
+| Server CPU, load phase, mean | 39.7 % | **31.4 %** | **34.2 %** |
+| Server CPU, load phase, peak | 616.6 % | **213.3 %** | **153.6 %** |
+| Server memory, peak | 117.5 MB | 206.7 MB | 204.5 MB |
 
 The price of the memory hard function is the memory: every hash of Argon2id
 takes 19 MiB of the memory of the server while it runs, and the pool of the
@@ -1103,6 +1157,14 @@ threads of the handshake hashes up to six passwords at the same time. The
 peak of the memory of the server grew from 117.5 MB to 206.7 MB, and the
 peak of the CPU of the login phase fell from 616.6 % to 213.3 %, because the
 arithmetic of the hash is much shorter.
+
+The two fixes do not fight each other, and the merged `main` is better than
+either of them alone: the hash of the password stays cheap (hello 85 ms),
+and the reconnect falls to 3110 ms, because the server releases the character
+in 2588 ms instead of waiting for the timeout of the transport. The memory
+of the merged run stays at the level of the Argon2id run (204.5 MB against
+206.7 MB), because the fast detection of the loss of the connection does not
+cost the memory that the hash of the password costs.
 
 ### The check of the persistence of a character
 
