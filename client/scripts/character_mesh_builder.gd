@@ -9,6 +9,11 @@ enum Quality { LOW, MEDIUM, HIGH }
 # The clips of a character model that repeat while the character is alive.
 const AMBIENT_CLIP_NAMES: PackedStringArray = ["idle", "walk", "run"]
 
+## A body is placed on the ground when its lowest mesh vertex sits at the
+## height of the view. The tolerance keeps tiny floating point noise from
+## moving a model that is already grounded.
+const GROUND_EPSILON: float = 0.0005
+
 
 static func build_character(
 	parent: Node3D,
@@ -101,6 +106,7 @@ static func build_character(
 		arm_r.rotation_degrees.z = -18.0
 		root.add_child(arm_r)
 
+	_ground_visual_root(root)
 	if parent != null:
 		parent.add_child(root)
 	return {"root": root, "material": material}
@@ -181,6 +187,7 @@ static func build_glb_character(
 	# loops here, so the character keeps breathing and walking on its own.
 	_enable_ambient_looping(animation_player)
 
+	_ground_visual_root(root)
 	if parent != null:
 		parent.add_child(root)
 	return {
@@ -202,6 +209,59 @@ static func _enable_ambient_looping(animation_player: AnimationPlayer) -> void:
 		if animation == null:
 			continue
 		animation.loop_mode = Animation.LOOP_LINEAR
+
+
+## Returns the lowest vertex of the body in the space of its parent.
+##
+## The view of an entity stands on the terrain, so this value is the distance
+## from the feet of the body to the ground. A positive number means the body
+## floats, a negative one means it is buried. Skinned meshes are measured in
+## their bind pose: the clips of a model move the bones around that pose.
+static func visual_min_y(root: Node3D) -> float:
+	var minimum: float = INF
+	for node: Node in _collect_descendants(root):
+		if not node is MeshInstance3D:
+			continue
+		var mesh_instance: MeshInstance3D = node
+		if mesh_instance.mesh == null:
+			continue
+		var relative: Transform3D = _transform_to_parent(mesh_instance, root)
+		for corner: Vector3 in _aabb_corners(mesh_instance.mesh.get_aabb()):
+			minimum = minf(minimum, (relative * corner).y)
+	return minimum
+
+
+## Moves the body so its feet touch the ground of the view.
+static func _ground_visual_root(root: Node3D) -> void:
+	var minimum: float = visual_min_y(root)
+	if not is_finite(minimum) or absf(minimum) <= GROUND_EPSILON:
+		return
+	root.position.y -= minimum
+
+
+## Returns the transform of a node in the space of the parent of the root.
+static func _transform_to_parent(node: Node, root: Node3D) -> Transform3D:
+	var chain: Array[Transform3D] = []
+	var current: Node = node
+	while current != null:
+		if current is Node3D:
+			chain.append((current as Node3D).transform)
+		if current == root:
+			break
+		current = current.get_parent()
+	var result: Transform3D = Transform3D.IDENTITY
+	for index: int in range(chain.size() - 1, -1, -1):
+		result = result * chain[index]
+	return result
+
+
+static func _aabb_corners(aabb: AABB) -> PackedVector3Array:
+	var result: PackedVector3Array = PackedVector3Array()
+	for x: float in [aabb.position.x, aabb.end.x]:
+		for y: float in [aabb.position.y, aabb.end.y]:
+			for z: float in [aabb.position.z, aabb.end.z]:
+				result.append(Vector3(x, y, z))
+	return result
 
 
 static func _build_glb_fallback(

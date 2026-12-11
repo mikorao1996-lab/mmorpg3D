@@ -44,6 +44,12 @@ func run() -> bool:
 	if not _has_expected_parts(boss, 2):
 		parent.free()
 		return false
+	if not _check_grounded(low, "low") \
+			or not _check_grounded(medium, "medium") \
+			or not _check_grounded(high, "high") \
+			or not _check_grounded(boss, "boss"):
+		parent.free()
+		return false
 	var fallback: Dictionary = CharacterMeshBuilderType.build_glb_character(
 		parent,
 		"res://assets/characters/missing_test_model.glb",
@@ -52,6 +58,9 @@ func run() -> bool:
 		CharacterMeshBuilderType.Quality.LOW,
 	)
 	if not _has_expected_parts(fallback, 2):
+		parent.free()
+		return false
+	if not _check_grounded(fallback, "procedural fallback"):
 		parent.free()
 		return false
 	if fallback["skeleton"] != null or fallback["animation_player"] != null:
@@ -74,6 +83,9 @@ func run() -> bool:
 		push_error("The GLB loader did not apply the character material")
 		parent.free()
 		return false
+	if not _check_grounded(loaded, "loaded model"):
+		parent.free()
+		return false
 	if (boss["material"] as ShaderMaterial).shader \
 			!= load("res://client/shaders/character_boss.gdshader"):
 		push_error("A boss did not receive the boss shader")
@@ -81,6 +93,16 @@ func run() -> bool:
 		return false
 
 	parent.free()
+	return true
+
+
+func _check_grounded(character: Dictionary, label: String) -> bool:
+	var minimum: float = CharacterMeshBuilderType.visual_min_y(character["root"])
+	if absf(minimum) > 0.002:
+		push_error(
+			"The body of %s is not on the ground: min_y=%.4f" % [label, minimum]
+		)
+		return false
 	return true
 
 

@@ -136,6 +136,14 @@ func _check_client_loader(mob_id: String) -> bool:
 		)
 		parent.free()
 		return false
+	var minimum: float = CharacterMeshBuilderType.visual_min_y(built["root"])
+	if absf(minimum) > 0.002:
+		push_error(
+			"The model %s does not stand on the ground: min_y=%.4f"
+			% [model_path, minimum]
+		)
+		parent.free()
+		return false
 	parent.free()
 	return true
 
