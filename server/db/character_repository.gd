@@ -225,6 +225,7 @@ func _decode_character(row: Dictionary) -> Dictionary:
 	var quests_result: Dictionary = _decode_json_field(row["quests"], TYPE_DICTIONARY)
 	if not _is_ok(quests_result):
 		return _failure("PostgreSQL returned invalid character quests: %s" % str(quests_result["error"]))
+	_normalize_quest_progress(quests_result["value"])
 
 	var character: Dictionary = {
 		"character_id": str(row["character_id"]),
@@ -356,11 +357,34 @@ func _validate_quests(quests: Variant) -> String:
 		var quest_state: Dictionary = quests[quest_id]
 		if not quest_state.has("status") or typeof(quest_state["status"]) != TYPE_STRING:
 			return "Character quest states need a status."
-		if not quest_state.has("progress") or typeof(quest_state["progress"]) != TYPE_INT:
+		if not quest_state.has("progress"):
 			return "Character quest states need an integer progress."
-		if int(quest_state["progress"]) < 0:
-			return "Character quest progress must not be negative."
+		var progress: Variant = quest_state["progress"]
+		if typeof(progress) == TYPE_FLOAT:
+			# A JSONB number comes back as a float, so a whole number is fine.
+			if not is_equal_approx(progress, round(progress)):
+				return "Character quest progress must be a whole number."
+			progress = int(progress)
+		if typeof(progress) != TYPE_INT or int(progress) < 0:
+			return "Character quest states need a non-negative integer progress."
 	return ""
+
+
+## Turns whole JSONB numbers in quest progress into integers.
+##
+## Godot parses every JSON number as a float. Without this step a character
+## loaded from PostgreSQL cannot be saved again, because the repository
+## requires an integer for the progress of a quest.
+func _normalize_quest_progress(quests: Dictionary) -> void:
+	for quest_id: Variant in quests:
+		if not quests[quest_id] is Dictionary:
+			continue
+		var quest_state: Dictionary = quests[quest_id]
+		if not quest_state.has("progress"):
+			continue
+		var progress: Variant = quest_state["progress"]
+		if typeof(progress) == TYPE_FLOAT and is_equal_approx(progress, round(progress)):
+			quest_state["progress"] = int(progress)
 
 
 func _execute(query: String, parameters: Array = []) -> Dictionary:

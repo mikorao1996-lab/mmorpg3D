@@ -88,6 +88,9 @@ const AccountSessionServiceTest: GDScript = preload(
 const LocaleServiceTest: GDScript = preload("res://tests/unit/locale_service_test.gd")
 const ReconnectSessionTest: GDScript = preload("res://tests/unit/reconnect_session_test.gd")
 const SessionLivenessTest: GDScript = preload("res://tests/unit/session_liveness_test.gd")
+const CharacterRepositoryValidationTest: GDScript = preload(
+	"res://tests/unit/character_repository_validation_test.gd"
+)
 
 
 func _initialize() -> void:
@@ -161,6 +164,9 @@ func _initialize() -> void:
 		quit(1)
 		return
 	if not CharacterStateSystemTest.new().run():
+		quit(1)
+		return
+	if not CharacterRepositoryValidationTest.new().run():
 		quit(1)
 		return
 	if not UiThemeFactoryTest.new().run():
