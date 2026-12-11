@@ -50,7 +50,7 @@
 ### Что реально работает (проверено фактически)
 
 - `UNIT_TESTS_OK` — 34 unit-теста из `tests/unit/run_unit_tests.gd`, exit code 0.
-- Все восемь интеграционных сценариев зелёные: `COMBAT_LOOPBACK_OK`,
+- Все интеграционные сценарии зелёные (на тот момент их было восемь, сейчас пятнадцать): `COMBAT_LOOPBACK_OK`,
   `CLIENT_UI_LOOPBACK_OK`, `QUEST_LOOPBACK_OK`, `TRADE_LOOPBACK_OK`,
   `CHAT_LOOPBACK_OK`, `LANDSCAPE_LOOPBACK_OK`, `HUB_CONTENT_LOOPBACK_OK`,
   `PERSISTENCE_LOOPBACK_OK`.
@@ -214,7 +214,7 @@ SecureChannel) и Phase 6–7 этот шаг не блокирует.
   `snapshot_size_test.gd` переписан под новые правила (фильтр по радиусу и капы
   мобов и NPC), в `packet_codec_test.gd` добавлены проверки счётчика, в
   `server_world_test.gd` страж перенесён внутрь радиуса интереса.
-- Десять интеграционных сценариев, у всех маркер и exit code 0:
+- Интеграционные сценарии (на тот момент их было десять, сейчас пятнадцать), у всех маркер и exit code 0:
   `COMBAT_LOOPBACK_OK`, `CLIENT_UI_LOOPBACK_OK`, `QUEST_LOOPBACK_OK`,
   `TRADE_LOOPBACK_OK`, `CHAT_LOOPBACK_OK`, `LANDSCAPE_LOOPBACK_OK`,
   `HUB_CONTENT_LOOPBACK_OK`, `PERSISTENCE_LOOPBACK_OK`,
@@ -311,7 +311,7 @@ P2 — контент: без изменений — один хаб, 10 моб�
 - **Связь с persistence.** Character identity уже работает (UUID + SHA-256 дайджест секрета в `characters.character_token_hash`). С добавлением пароля через v11 серверная проверка владения сохраняется: вначале token, затем verify пароля, иначе REJECT.
 - **Восстановление прогресса остаётся без изменений.** Reconnect, повторное сохранение и отказ при чужой identity уже покрыты `persistence_loopback.gd` и должны остаться зелёными на v11.
 
-### 6. Завершить интерфейс, deployment и проверку нагрузки
+### 6. Завершить интерфейс, deployment и проверку нагрузки — ВЫПОЛНЕНО (проверка нагрузки и disconnect/reconnect закрыта; Linux-деплой и HUD перечислены в «Что осталось»)
 
 - **Выполнено в протоколе v12:** ru/en login с регистрацией и понятными сообщениями об ошибках, character-select со списком из живой PostgreSQL, создание персонажа, вход в мир выбранным персонажем и возврат к нему по сохранённому `character_id` и секрету. Переключатель языка на экране входа показывает язык интерфейса и переключает ru/en по всему клиенту (раздел «Актуализация 2026-12-11: слияние в main и переключатель языка» ниже). Осталось: довести игровой HUD для инвентаря, экипировки, квестов, торговли, чата и группы.
 - Подготовить воспроизводимый headless запуск на Linux VPS с PostgreSQL, конфигурацией через окружение и явной проверкой миграций/готовности сервера.
@@ -440,7 +440,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\integration\run_integr
 Проверки (фактический вывод, Godot 4.7.2, `D:\Dev\Godot_v4.7.2-stable_win64_console.exe --headless`):
 
 - `UNIT_TESTS_OK`, exit code 0, 0 ошибок, 1 предупреждение (отсутствующий `assets/characters/*.glb` в `character_mesh_builder_test`). В наборе 35 unit-тестов: добавлены `secure_channel_test.gd` и `password_hash_test.gd`, `protocol_constants_test.gd` проверяет версию 11 и четыре новых опкода, `character_session_service_test.gd` проверяет ротацию секрета.
-- Одиннадцать интеграционных сценариев, у всех маркер и exit code 0: `COMBAT_LOOPBACK_OK`, `CLIENT_UI_LOOPBACK_OK`, `QUEST_LOOPBACK_OK`, `TRADE_LOOPBACK_OK`, `CHAT_LOOPBACK_OK`, `LANDSCAPE_LOOPBACK_OK`, `HUB_CONTENT_LOOPBACK_OK`, `PERSISTENCE_LOOPBACK_OK`, `ZONE_CONTENT_LOOPBACK_OK`, `KEEPALIVE_LOOPBACK_OK` и `AUTH_LOOPBACK_OK`.
+- Интеграционные сценарии (на тот момент их было одиннадцать, сейчас пятнадцать), у всех маркер и exit code 0: `COMBAT_LOOPBACK_OK`, `CLIENT_UI_LOOPBACK_OK`, `QUEST_LOOPBACK_OK`, `TRADE_LOOPBACK_OK`, `CHAT_LOOPBACK_OK`, `LANDSCAPE_LOOPBACK_OK`, `HUB_CONTENT_LOOPBACK_OK`, `PERSISTENCE_LOOPBACK_OK`, `ZONE_CONTENT_LOOPBACK_OK`, `KEEPALIVE_LOOPBACK_OK` и `AUTH_LOOPBACK_OK`.
 - `tests/integration/auth_loopback.gd` проходит весь путь аккаунта: пароль ставится и в базе лежит только хеш с солью, второй вход ротирует секрет, старый секрет даёт `identity_mismatch`, неверный пароль даёт `password_mismatch`, сессия без обмена ключами даёт `secure_channel_required`, перехваченный пакет не принимается второй раз, клиент с чужим отпечатком отказывает серверу с `server_identity_mismatch`, смена пароля проходит, старый пароль после неё больше не подходит.
 - Живая связка: `tools/run_server.ps1` (порт 7788, режим памяти) и `tools/run_client.ps1` (`-Headless`) поднялись вместе, сервер записал `Peer 1940696474 authenticated as Traveler-772`, то есть клиент прошёл обмен ключами и вход по протоколу 11.
 - В `tests/integration/hub_content_loopback.gd` шаг сдачи квеста теперь ждёт золото в следующем снимке зоны, как это уже делает шаг торговли: смена времени рукопожатия сдвинула гонку, и проверка читала снимок, который был сделан до сдачи.
@@ -777,7 +777,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/capture_client_window.
   намеренные: это проверка процедурного фолбэка на заведомо отсутствующем
   файле (`character_mesh_builder_test.gd` и `character_model_assets_test.gd`).
   Набор вырос до 36 тестов.
-- Интеграционные сценарии: 11 штук, у всех маркер и exit code 0, ошибок
+- Интеграционные сценарии (на тот момент их было 11, сейчас 15), у всех маркер и exit code 0, ошибок
   скриптов 0, `FAILED_SCENES=0`:
   `COMBAT_LOOPBACK_OK`, `CLIENT_UI_LOOPBACK_OK`, `QUEST_LOOPBACK_OK`,
   `TRADE_LOOPBACK_OK`, `CHAT_LOOPBACK_OK`, `LANDSCAPE_LOOPBACK_OK`,
@@ -926,7 +926,6 @@ Windows, 28 логических процессоров, 16 ГБ ОЗУ, сер�
 - Linux-деплой и нагрузка на Linux-VPS с PostgreSQL не проверялись: весь
   прогон сделан на Windows в режиме `memory`.
 - Режим `postgres` под нагрузкой не измерялся.
-- disconnect/reconnect и сохранение прогресса под нагрузкой не измерялись — закрыто 2026-12-11, см. «Актуализация 2026-12-11: disconnect/reconnect под нагрузкой».
 - Бой под нагрузкой не проверен: боты стоят в точке спавна, мобы вне радиуса
   интереса, поэтому 380 атак из 383 отклонены по дальности. Нагрузку на
   сервер это не меняет, но поведение боя под нагрузкой неизвестно.
@@ -1097,7 +1096,6 @@ Windows, 28 логических процессоров, 16 ГБ ОЗУ, сер�
 - Режим `postgres` под нагрузкой не измерялся.
 - Пул не измерялся на машине с числом ядер, отличным от 14: значение по
   умолчанию (6) и `MMORPG3D_CRYPTO_WORKERS` подобраны на этой машине.
-- disconnect/reconnect и сохранение прогресса под нагрузкой не измерялись — закрыто 2026-12-11, см. «Актуализация 2026-12-11: disconnect/reconnect под нагрузкой».
 - Пинг и джиттер не измерялись: все боты и сервер на одной машине.
 
 ## Актуализация 2026-12-10: ширина контента (P2)
@@ -1173,7 +1171,7 @@ Windows, 28 логических процессоров, 16 ГБ ОЗУ, сер�
   и своим toon-шейдером) и `content_expansion_test.gd` (роли мобов, цели и
   награды квестов, ассортимент торговца, ключи переводов, размещение в
   зонах).
-- Интеграционные сценарии: 11 штук, у всех маркер и exit code 0:
+- Интеграционные сценарии (на тот момент их было 11, сейчас 15), у всех маркер и exit code 0:
   `COMBAT_LOOPBACK_OK`, `CLIENT_UI_LOOPBACK_OK`, `QUEST_LOOPBACK_OK`,
   `TRADE_LOOPBACK_OK`, `CHAT_LOOPBACK_OK`, `LANDSCAPE_LOOPBACK_OK`,
   `HUB_CONTENT_LOOPBACK_OK`, `PERSISTENCE_LOOPBACK_OK`,
@@ -1360,7 +1358,7 @@ UNIT_TESTS_OK
 `[NATIVE_CRYPTO_TESTS_SKIPPED]` нет — нативные проверки выполнены, а не
 пропущены.
 
-Интеграционные loopback-сценарии (12 штук,
+Интеграционные loopback-сценарии (15 штук,
 `tests/integration/run_integration_tests.ps1`):
 
 ```
@@ -1373,12 +1371,15 @@ CHAT_LOOPBACK_OK
 LANDSCAPE_LOOPBACK_OK
 HUB_CONTENT_LOOPBACK_OK
 PERSISTENCE_LOOPBACK_OK
+RECONNECT_LOOPBACK_OK
 ZONE_CONTENT_LOOPBACK_OK
 KEEPALIVE_LOOPBACK_OK
 AUTH_LOOPBACK_OK
+ACCOUNT_LOGIN_LOOPBACK_OK
+ACCOUNT_UI_LOOPBACK_OK
 ```
 
-12 из 12, код выхода `0`, токенов `FAIL` в логе нет.
+15 из 15, код выхода `0`, токенов `FAIL` в логе нет.
 
 ### PostgreSQL против памяти (фактические измерения)
 
@@ -1458,7 +1459,7 @@ GDScript и нативный модуль дают одинаковые байт
 ### Проверки
 
 - `UNIT_TESTS_OK`, включая новый `tests/unit/account_session_service_test.gd`.
-- Четырнадцать сетевых сценариев: `COMBAT_LOOPBACK_OK`, `CLIENT_UI_LOOPBACK_OK`, `QUEST_LOOPBACK_OK`, `NPC_BEHAVIOR_LOOPBACK_OK`, `TRADE_LOOPBACK_OK`, `CHAT_LOOPBACK_OK`, `LANDSCAPE_LOOPBACK_OK`, `HUB_CONTENT_LOOPBACK_OK`, `PERSISTENCE_LOOPBACK_OK`, `ZONE_CONTENT_LOOPBACK_OK`, `KEEPALIVE_LOOPBACK_OK`, `AUTH_LOOPBACK_OK`, `ACCOUNT_LOGIN_LOOPBACK_OK`, `ACCOUNT_UI_LOOPBACK_OK`.
+- Пятнадцать сетевых сценариев: `COMBAT_LOOPBACK_OK`, `CLIENT_UI_LOOPBACK_OK`, `QUEST_LOOPBACK_OK`, `NPC_BEHAVIOR_LOOPBACK_OK`, `TRADE_LOOPBACK_OK`, `CHAT_LOOPBACK_OK`, `LANDSCAPE_LOOPBACK_OK`, `HUB_CONTENT_LOOPBACK_OK`, `PERSISTENCE_LOOPBACK_OK`, `RECONNECT_LOOPBACK_OK`, `ZONE_CONTENT_LOOPBACK_OK`, `KEEPALIVE_LOOPBACK_OK`, `AUTH_LOOPBACK_OK`, `ACCOUNT_LOGIN_LOOPBACK_OK`, `ACCOUNT_UI_LOOPBACK_OK`.
 - Живая база `mmorpg3d`: миграции `0001`–`0004` применены, повторный прогон безопасен, 66 тестовых аккаунтов на месте.
 - Живой сервер на PostgreSQL и живой клиент: экран входа, отказ по неверному паролю, выбор персонажа из базы, вход в мир и возврат к персонажу по сохранённому секрету — с кадрами и логами сервера и клиента.
 
@@ -1519,7 +1520,7 @@ resources/data` пуст.
 Unit-тесты: `UNIT_TESTS_OK`, код выхода `0`. Лог —
 `logs/unit_tests_main.log`.
 
-Четырнадцать интеграционных сценариев, все с кодом выхода `0` и без
+Пятнадцать интеграционных сценариев, все с кодом выхода `0` и без
 токенов `FAIL`; лог — `logs/integration_tests_main.log`:
 
 ```
@@ -1532,6 +1533,7 @@ CHAT_LOOPBACK_OK
 LANDSCAPE_LOOPBACK_OK
 HUB_CONTENT_LOOPBACK_OK
 PERSISTENCE_LOOPBACK_OK
+RECONNECT_LOOPBACK_OK
 ZONE_CONTENT_LOOPBACK_OK
 KEEPALIVE_LOOPBACK_OK
 AUTH_LOOPBACK_OK
@@ -1652,7 +1654,7 @@ godot --headless --path D:\Dev\mmorpg3d --import
 
 ### Проверки
 
-- `UNIT_TESTS_OK` (48 наборов), включая новый
+- `UNIT_TESTS_OK` (50 наборов), включая новый
   `tests/unit/reconnect_session_test.gd`: отказ рукопожатия не меняет секрет,
   клиент возвращается после освобождения сессии, probe освобождает сессию
   мёртвого клиента, чужой секрет даёт `identity_mismatch`.
@@ -1690,3 +1692,74 @@ server.log, server_metrics.csv, reports/bot_*.json, bots/bot_*.log),
 - Не измерены: пинг и джиттер (все боты и сервер на одной машине), работа
   пула криптографии на машине с другим числом ядер, Linux-деплой под
   нагрузкой.
+
+## Актуализация 2026-12-11: слияние feature/reconnect-load в main
+
+### Что сделано
+
+Ветка `feature/reconnect-load` слита в `main` локально через `git merge --no-ff`,
+merge-коммит `7be9064` («Слияние feature/reconnect-load в main: disconnect/reconnect
+под нагрузкой на живой PostgreSQL, тесты и документация»). Push не выполнялся.
+
+Конфликтов при слиянии не было: ветка уже содержала `650aca3`, текущую вершину
+`main` на момент слияния, поэтому обе стороны сохранились целиком — набор
+проверок в `tests/unit/run_unit_tests.gd`, регистрация сценария
+`tests/integration/reconnect_loopback.tscn` в `tests/integration/run_integration_tests.ps1`
+и оба текста документации (клиентский вход по аккаунту и раздел про
+disconnect/reconnect). Ожидавшиеся конфликтные места разрешились сами:
+
+- `tests/unit/run_unit_tests.gd` — блоки `preload` и вызовов `run()` слились без
+  конфликта, ни один набор не выброшен, добавлен
+  `tests/unit/reconnect_session_test.gd`;
+- `tests/integration/run_integration_tests.ps1` — список сценариев слился без
+  конфликта, `reconnect_loopback.tscn` стоит в нём между `persistence` и
+  `zone_content`;
+- `README.md` и `docs/plan.md` — обе части сохранены: описание входа по
+  аккаунту с выбором персонажа и переключателем языка, и раздел про
+  disconnect/reconnect с измерениями.
+
+Криптопараметры (X25519, PBKDF2), лимиты и реестры `resources/data/*.json` не
+менялись: `git diff --stat 650aca3 7be9064 -- resources/data shared/protocol`
+пуст. Протокол остался v12, живая база и `pg_hba.conf` не тронуты, логи
+прогонов в репозиторий не попали (`logs/` и `.worktrees/` в `.gitignore`).
+
+### Проверки на слитом main (фактический вывод)
+
+Unit-тесты: `UNIT_TESTS_OK`, код выхода `0`, токенов `FAIL` нет. Лог —
+`logs/unit_tests_main.log`.
+
+Пятнадцать интеграционных сценариев, все с кодом выхода `0` и без токенов
+`FAIL`; лог — `logs/integration_tests_main.log`:
+
+```
+COMBAT_LOOPBACK_OK
+CLIENT_UI_LOOPBACK_OK
+QUEST_LOOPBACK_OK
+NPC_BEHAVIOR_LOOPBACK_OK
+TRADE_LOOPBACK_OK
+CHAT_LOOPBACK_OK
+LANDSCAPE_LOOPBACK_OK
+HUB_CONTENT_LOOPBACK_OK
+PERSISTENCE_LOOPBACK_OK
+RECONNECT_LOOPBACK_OK
+ZONE_CONTENT_LOOPBACK_OK
+KEEPALIVE_LOOPBACK_OK
+AUTH_LOOPBACK_OK
+ACCOUNT_LOGIN_LOOPBACK_OK
+ACCOUNT_UI_LOOPBACK_OK
+```
+
+15 из 15, ноль FAIL-токенов.
+
+### Документация приведена к факту
+
+- Число сценариев везде 15: в «Текущем состоянии», в разделе про вход по
+  аккаунту, в разделе про слияние в main и переключатель языка, в разделе про
+  disconnect/reconnect и в `README.md`; старые числа (14, 12) убраны.
+- Пункт 6 плана помечен выполненным: измерения disconnect/reconnect закрыты.
+- «Что осталось» не упоминает disconnect/reconnect: пункт перенесён в закрытый.
+- Измерения reconnect (50 ботов, 25 разрывов, 100 % возвратов, медиана
+  10222 мс, худшее 11125 мс, состояние 25/25, идентичность 25/25, CPU 39.7 %
+  в среднем и пик 616.6 %, память 117.5 МБ, снапшоты 9.54 Гц на бота) и
+  измеренное узкое место (PBKDF2-HMAC-SHA256 с 600 000 итераций в пуле
+  потоков) записаны и в `README.md`, и в `docs/plan.md`.
