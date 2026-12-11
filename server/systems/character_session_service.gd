@@ -63,6 +63,13 @@ var _active_sessions: Dictionary = {}
 ## The pool is empty when the service works without one, and then the
 ## arithmetic runs in the thread of the server.
 var _crypto_pool: RefCounted = null
+## The check of the session that holds a character.
+##
+## The check belongs to the listener: it knows the sessions of the server and
+## their traffic. The service asks it whether the session of a character is
+## gone, so a client that comes back after a broken connection does not wait
+## for the timeout of the transport.
+var _session_probe: Callable = Callable()
 ## The jobs of the pool that wait for their result.
 ##
 ## The key of the map is the id of the job, and the value carries the kind
@@ -151,12 +158,14 @@ func authenticate(
 	character_token: String,
 	character_name: String,
 	password: String = "",
+	peer_id: int = -1,
 ) -> Dictionary:
 	var prepared: Dictionary = _prepare_authentication(
 		character_id,
 		character_token,
 		character_name,
 		password,
+		peer_id,
 	)
 	if str(prepared.get("status", "")) == STATUS_FINISHED:
 		return prepared.get("result", {})
@@ -183,12 +192,14 @@ func authenticate_async(
 	character_token: String,
 	character_name: String,
 	password: String = "",
+	peer_id: int = -1,
 ) -> Dictionary:
 	var prepared: Dictionary = _prepare_authentication(
 		character_id,
 		character_token,
 		character_name,
 		password,
+		peer_id,
 	)
 	if str(prepared.get("status", "")) == STATUS_FINISHED:
 		return {"pending": false, "job_id": -1, "result": prepared.get("result", {})}
@@ -205,6 +216,22 @@ func authenticate_async(
 	var job_id: int = int(_crypto_pool.call("submit", kind, job_data))
 	_pending_jobs[job_id] = {"kind": PENDING_AUTHENTICATE, "context": context}
 	return {"pending": true, "job_id": job_id}
+
+
+## Sets the check of the session that holds a character.
+##
+## The check takes the identifier of the character and the identifier of the
+## peer that wants it, and reports whether the session that holds the
+## character is gone.
+func set_session_probe(probe: Callable) -> void:
+	_session_probe = probe
+
+
+## Returns the peer that holds the session of a character.
+##
+## The result is -1 when no session holds the character.
+func session_owner(character_id: String) -> int:
+	return int(_active_sessions.get(character_id, -1))
 
 
 ## Sets the pool of the threads that do the heavy arithmetic of the login.
@@ -256,6 +283,7 @@ func _prepare_authentication(
 	character_token: String,
 	character_name: String,
 	password: String,
+	peer_id: int = -1,
 ) -> Dictionary:
 	var result: Dictionary = _empty_result()
 	var trimmed_id: String = character_id.strip_edges()
@@ -265,6 +293,13 @@ func _prepare_authentication(
 	if not CharacterRepositoryType.is_valid_character_id(trimmed_id):
 		result["reason"] = "invalid_identity"
 		return {"status": STATUS_FINISHED, "result": result}
+	if _is_held_by_another_peer(trimmed_id, peer_id):
+		# The session of the character may belong to a client that is gone.
+		# The probe releases such a session, and the character is read after
+		# that, so the new client gets the state that the old session stored.
+		# The secret of the character is checked below, so a client with a
+		# foreign secret never learns anything about the character.
+		_probe_stale_session(trimmed_id, peer_id)
 
 	var load_result: Dictionary = _repository.call("load_character", trimmed_id)
 	if not bool(load_result.get("ok", false)):
@@ -286,6 +321,12 @@ func _prepare_authentication(
 	elif not _token_matches(trimmed_token, stored_hash):
 		result["reason"] = "identity_mismatch"
 		return {"status": STATUS_FINISHED, "result": result}
+	if _is_held_by_another_peer(trimmed_id, peer_id):
+		# The character belongs to the session of another peer. The secret of
+		# the character stays as it is, so the client that owns it can come
+		# back when the old session is gone.
+		result["reason"] = "character_in_use"
+		return {"status": STATUS_FINISHED, "result": result}
 
 	var stage: Dictionary = _prepare_password_stage(trimmed_id, password, character, result)
 	var context: Dictionary = {
@@ -293,6 +334,7 @@ func _prepare_authentication(
 		"character_id": trimmed_id,
 		"character": character,
 		"result": result,
+		"peer_id": peer_id,
 	}
 	if str(stage.get("status", "")) == STATUS_FINISHED:
 		if not str(result.get("reason", "")).is_empty():
@@ -308,6 +350,7 @@ func _prepare_authentication(
 	context["character_id"] = trimmed_id
 	context["character"] = character
 	context["result"] = result
+	context["peer_id"] = peer_id
 	return {
 		"status": STATUS_JOB,
 		"kind": str(stage.get("kind", "")),
@@ -471,6 +514,16 @@ func _finish_authentication(context: Dictionary, worker_result: Dictionary) -> D
 		_remember_metadata(character)
 		return result
 
+	# The character has to belong to the session before its secret
+	# changes. A handshake that the server refuses has to leave the secret of
+	# the character as it is, or the client would lose the only secret it
+	# knows and could never come back to its character.
+	var peer_id: int = int(context.get("peer_id", -1))
+	if peer_id >= 0:
+		var claim_result: Dictionary = claim_session(character_id, peer_id)
+		if not bool(claim_result.get("ok", false)):
+			result["reason"] = str(claim_result.get("reason", "character_in_use"))
+			return result
 	# The secret of the session is new for every login, so a secret that was
 	# captured earlier cannot be used again.
 	var rotated_token: String = generate_token()
@@ -540,6 +593,29 @@ func save_state(character_id: String, state: Dictionary) -> Dictionary:
 	return {"ok": true, "error": ""}
 
 
+## Asks the listener whether the session that holds the character is gone.
+##
+## The result is true when the session was released, so the character can be
+## opened by the peer that asks for it.
+func _probe_stale_session(character_id: String, peer_id: int) -> bool:
+	if not _session_probe.is_valid():
+		return false
+	return bool(_session_probe.call(character_id, peer_id))
+
+
+## Reports whether another session holds the character.
+##
+## A character belongs to one session at a time, so a second client with the
+## same identity has to wait for the old session instead of taking the
+## character away from it.
+func _is_held_by_another_peer(character_id: String, peer_id: int) -> bool:
+	if peer_id < 0:
+		return false
+	if not _active_sessions.has(character_id):
+		return false
+	return int(_active_sessions[character_id]) != peer_id
+
+
 ## Marks a character as taken by a session.
 ##
 ## A character belongs to one session at a time, so a second client with the
@@ -596,15 +672,25 @@ func create_character(character_name: String) -> Dictionary:
 ##
 ## The secret of the session is new for every opening, so a secret that was
 ## captured earlier cannot be used again.
+##
+## The peer of the session is optional. When it is known, the character has to
+## belong to that session before its secret changes, so a refused opening
+## leaves the secret of the character as it is.
 func open_character(
 	character_id: String,
 	character_token: String,
 	check_token: bool = true,
+	peer_id: int = -1,
 ) -> Dictionary:
 	var trimmed_id: String = character_id.strip_edges()
 	var trimmed_token: String = character_token.strip_edges()
 	if not CharacterRepositoryType.is_valid_character_id(trimmed_id):
 		return {"ok": false, "reason": "invalid_identity"}
+	if _is_held_by_another_peer(trimmed_id, peer_id):
+		# The session of the character may belong to a client that is gone.
+		# The probe releases such a session, and the character is read after
+		# that, so the new client gets the state that the old session stored.
+		_probe_stale_session(trimmed_id, peer_id)
 	var load_result: Dictionary = _repository.call("load_character", trimmed_id)
 	if not bool(load_result.get("ok", false)):
 		return {"ok": false, "reason": "database_error"}
@@ -624,7 +710,24 @@ func open_character(
 			return {"ok": false, "reason": str(claim_result.get("reason", "identity_mismatch"))}
 	elif not _token_matches(trimmed_token, stored_hash):
 		return {"ok": false, "reason": "identity_mismatch"}
+	if _is_held_by_another_peer(trimmed_id, peer_id):
+		# The character belongs to the session of another peer. The session is
+		# released when it belongs to a client that is gone, and the secret of
+		# the character stays as it is when it is not, so the client that owns
+		# it can come back.
+		if not _probe_stale_session(trimmed_id, peer_id):
+			return {"ok": false, "reason": "character_in_use"}
 
+	if peer_id >= 0:
+		# The character has to belong to the session before its secret
+		# changes, so a refused opening never takes the secret away from the
+		# client that owns it.
+		var session_claim: Dictionary = claim_session(trimmed_id, peer_id)
+		if not bool(session_claim.get("ok", false)):
+			return {
+				"ok": false,
+				"reason": str(session_claim.get("reason", "character_in_use")),
+			}
 	var rotated_token: String = generate_token()
 	character["character_token_hash"] = hash_token(rotated_token)
 	var rotation_result: Dictionary = _repository.call("save_character", character)

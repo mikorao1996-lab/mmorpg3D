@@ -8,6 +8,16 @@ const ServerIdentityType: GDScript = preload("res://shared/protocol/server_ident
 const CharacterIdentityType: GDScript = preload("res://client/scripts/character_identity.gd")
 
 const MAX_IDENTITY_RECOVERIES: int = 1
+## The reason of a refusal that means the character belongs to another
+## session.
+##
+## The server holds the session of a character until it notices the loss of
+## the connection of the old client, so the refusal is a matter of time.
+const REASON_CHARACTER_IN_USE: String = "character_in_use"
+## The time the client waits before it repeats a refused handshake.
+const HANDSHAKE_RETRY_INTERVAL_SECONDS: float = 0.5
+## The time the client keeps repeating a refused handshake.
+const HANDSHAKE_RETRY_TIMEOUT_SECONDS: float = 30.0
 
 signal connected()
 signal disconnected()
@@ -157,11 +167,23 @@ var auto_hello: bool = true
 ## snapshot of the world can arrive before the answer. The flag keeps that
 ## snapshot instead of throwing it away.
 var _world_entry_pending: bool = false
+## The moment the client repeats the handshake of the world.
+var _retry_at_ms: int = 0
+## The moment the client started to repeat a refused handshake.
+var _retry_started_at_ms: int = 0
+## The kind of the handshake the client repeats.
+var _retry_kind: String = ""
+## The payload of the handshake the client repeats.
+var _retry_payload: Dictionary = {}
 
 
 func connect_to_server(address: String, port: int = ProtocolConstantsType.SERVER_PORT) -> Error:
 	_server_address = address
 	_server_port = port
+	# A new connection starts a new session, so the state of the old one is
+	# forgotten. The client then opens the channel and sends the handshake
+	# again, even when the old connection died in the middle of a session.
+	reset_session()
 	peer = ENetMultiplayerPeer.new()
 	var error: Error = peer.create_client(address, port, 2)
 	if error != OK:
@@ -183,12 +205,25 @@ func disconnect_from_server() -> void:
 	if peer != null:
 		peer.close()
 		peer = null
+	reset_session()
+
+
+## Forgets the state of the session of the client.
+##
+## The flags of the handshake belong to one session, so a new connection has
+## to start from scratch: the client opens the protected channel again and
+## sends its handshake again.
+func reset_session() -> void:
 	is_connected = false
 	_transport_connected = false
 	_hello_sent = false
 	_key_exchange_sent = false
 	_channel_ready = false
 	_channel_state = {}
+	_retry_at_ms = 0
+	_retry_started_at_ms = 0
+	_retry_kind = ""
+	_retry_payload = {}
 
 
 func _process(delta: float) -> void:
@@ -211,6 +246,7 @@ func _process(delta: float) -> void:
 		disconnected.emit()
 
 	_send_keepalive_if_due(delta)
+	_process_retry()
 
 	# The peer can be closed while a packet is read, for example when the
 	# client refuses the server, so the loop watches the peer.
@@ -289,6 +325,11 @@ func handle_packet(channel: int, packet: PackedByteArray) -> void:
 			if rejection_reason == "unknown_character":
 				_recover_from_unknown_character()
 				return
+			if rejection_reason == REASON_CHARACTER_IN_USE:
+				# The server still holds the session of the character, so it
+				# refuses the handshake. The client repeats it until the server
+				# notices the loss of the old connection.
+				_schedule_retry("hello")
 			hello_rejected.emit(rejection_reason)
 		ProtocolConstantsType.OPCODE_ZONE_TRANSFER_RESULT:
 			var zone_id_value: Variant = payload.get("zone_id", null)
@@ -577,6 +618,16 @@ func handle_packet(channel: int, packet: PackedByteArray) -> void:
 				push_warning("Rejected malformed character selection result")
 				return
 			_world_entry_pending = false
+			if (
+				not bool(accepted_value)
+				and str(reason_value) == REASON_CHARACTER_IN_USE
+			):
+				# The character belongs to the session of another client, so the
+				# client repeats the choice until the old session is gone.
+				_schedule_retry("character_select", {
+					"character_id": character_id_value,
+					"character_token": character_token_value,
+				})
 			character_select_result.emit(
 				accepted_value,
 				reason_value,
@@ -611,6 +662,48 @@ func handle_packet(channel: int, packet: PackedByteArray) -> void:
 			)
 			if bool(accepted_value):
 				_open_world_session(payload)
+
+
+## Repeats a handshake the server refused because the character belongs
+## to another session.
+##
+## The server keeps the session of a character until it notices the loss of
+## the connection of the old client, and that takes a few seconds. The client
+## waits for that moment and repeats its handshake, so a player that comes
+## back after a broken connection enters the world instead of losing the
+## character.
+func _schedule_retry(kind: String, payload: Dictionary = {}) -> void:
+	if _retry_started_at_ms == 0:
+		_retry_started_at_ms = Time.get_ticks_msec()
+	if (
+		float(Time.get_ticks_msec() - _retry_started_at_ms) / 1000.0
+		> HANDSHAKE_RETRY_TIMEOUT_SECONDS
+	):
+		return
+	_retry_kind = kind
+	_retry_payload = payload
+	_retry_at_ms = Time.get_ticks_msec() + int(HANDSHAKE_RETRY_INTERVAL_SECONDS * 1000.0)
+
+
+## Sends the handshake again when the time of the retry has come.
+func _process_retry() -> void:
+	if _retry_at_ms == 0:
+		return
+	if Time.get_ticks_msec() < _retry_at_ms:
+		return
+	_retry_at_ms = 0
+	if peer == null:
+		return
+	var error: Error = ERR_UNCONFIGURED
+	if _retry_kind == "hello":
+		error = send_hello()
+	elif _retry_kind == "character_select":
+		error = send_packet(
+			ProtocolConstantsType.OPCODE_CHARACTER_SELECT,
+			_retry_payload,
+		)
+	if error != OK:
+		push_warning("Failed to repeat the handshake: %s" % error)
 
 
 ## Sends the handshake to the server.
