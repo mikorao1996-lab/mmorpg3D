@@ -82,6 +82,39 @@ signal party_result_received(
 	inviter_name: String,
 )
 signal password_change_completed(accepted: bool, reason: String)
+## The protected channel of the connection is open.
+##
+## The signal tells the client that the credentials of the player may travel
+## now: every message after it is protected by the channel of the server.
+signal channel_ready()
+## The server answered the registration of a login.
+signal account_register_result(accepted: bool, reason: String, login: String)
+## The server answered a login.
+##
+## The list carries the characters of the login: every entry holds the
+## identifier, the name, the level, and the zone of a character.
+signal account_login_result(
+	accepted: bool,
+	reason: String,
+	login: String,
+	characters: Array,
+)
+## The server answered the choice of a character.
+signal character_select_result(
+	accepted: bool,
+	reason: String,
+	character_id: String,
+	character_token: String,
+	character_name: String,
+)
+## The server answered the creation of a character.
+signal character_create_result(
+	accepted: bool,
+	reason: String,
+	character_id: String,
+	character_token: String,
+	character_name: String,
+)
 
 var peer: ENetMultiplayerPeer
 var is_connected: bool = false
@@ -110,6 +143,20 @@ var _password_setup_sent: bool = false
 ## The value is empty for the pinned identity of the build. A test can
 ## replace it to check that a client refuses another server.
 var _expected_fingerprint: PackedByteArray = PackedByteArray()
+## Reports whether the client opens a session of the world on its own.
+##
+## The client sends the handshake of the world as soon as the protected
+## channel is open. A client that starts with the screen of the login turns
+## this off, so the credentials of the player travel in the messages of the
+## account instead.
+var auto_hello: bool = true
+## Reports whether the client waits for the answer of the server that opens
+## a character.
+##
+## The server puts the player into the world before it answers, so the first
+## snapshot of the world can arrive before the answer. The flag keeps that
+## snapshot instead of throwing it away.
+var _world_entry_pending: bool = false
 
 
 func connect_to_server(address: String, port: int = ProtocolConstantsType.SERVER_PORT) -> Error:
@@ -201,7 +248,10 @@ func handle_packet(channel: int, packet: PackedByteArray) -> void:
 			hello_rejected.emit(str(payload.get("reason", "unknown")))
 		return
 	if channel == ProtocolConstantsType.SNAPSHOT_CHANNEL:
-		if not is_connected or opcode != ProtocolConstantsType.OPCODE_WORLD_SNAPSHOT:
+		if (
+			not (is_connected or _world_entry_pending)
+			or opcode != ProtocolConstantsType.OPCODE_WORLD_SNAPSHOT
+		):
 			push_warning("Rejected unexpected snapshot packet")
 			return
 		world_snapshot.emit(payload)
@@ -476,6 +526,91 @@ func handle_packet(channel: int, packet: PackedByteArray) -> void:
 				party_inviter_peer_id,
 				party_inviter_name,
 			)
+		ProtocolConstantsType.OPCODE_ACCOUNT_REGISTER_RESULT:
+			var accepted_value: Variant = payload.get("accepted", false)
+			var reason_value: Variant = payload.get("reason", "")
+			var login_value: Variant = payload.get("login", "")
+			if (
+				not accepted_value is bool
+				or not reason_value is String
+				or not login_value is String
+			):
+				push_warning("Rejected malformed registration result")
+				return
+			account_register_result.emit(
+				accepted_value,
+				reason_value,
+				login_value,
+			)
+		ProtocolConstantsType.OPCODE_ACCOUNT_LOGIN_RESULT:
+			var accepted_value: Variant = payload.get("accepted", false)
+			var reason_value: Variant = payload.get("reason", "")
+			var login_value: Variant = payload.get("login", "")
+			var characters_value: Variant = payload.get("characters", [])
+			if (
+				not accepted_value is bool
+				or not reason_value is String
+				or not login_value is String
+				or not characters_value is Array
+			):
+				push_warning("Rejected malformed login result")
+				return
+			account_login_result.emit(
+				accepted_value,
+				reason_value,
+				login_value,
+				characters_value,
+			)
+		ProtocolConstantsType.OPCODE_CHARACTER_SELECT_RESULT:
+			var accepted_value: Variant = payload.get("accepted", false)
+			var reason_value: Variant = payload.get("reason", "")
+			var character_id_value: Variant = payload.get("character_id", "")
+			var character_token_value: Variant = payload.get("character_token", "")
+			var character_name_value: Variant = payload.get("character_name", "")
+			if (
+				not accepted_value is bool
+				or not reason_value is String
+				or not character_id_value is String
+				or not character_token_value is String
+				or not character_name_value is String
+			):
+				push_warning("Rejected malformed character selection result")
+				return
+			_world_entry_pending = false
+			character_select_result.emit(
+				accepted_value,
+				reason_value,
+				character_id_value,
+				character_token_value,
+				character_name_value,
+			)
+			if bool(accepted_value):
+				_open_world_session(payload)
+		ProtocolConstantsType.OPCODE_CHARACTER_CREATE_RESULT:
+			var accepted_value: Variant = payload.get("accepted", false)
+			var reason_value: Variant = payload.get("reason", "")
+			var character_id_value: Variant = payload.get("character_id", "")
+			var character_token_value: Variant = payload.get("character_token", "")
+			var character_name_value: Variant = payload.get("character_name", "")
+			if (
+				not accepted_value is bool
+				or not reason_value is String
+				or not character_id_value is String
+				or not character_token_value is String
+				or not character_name_value is String
+			):
+				push_warning("Rejected malformed character creation result")
+				return
+			_world_entry_pending = false
+			character_create_result.emit(
+				accepted_value,
+				reason_value,
+				character_id_value,
+				character_token_value,
+				character_name_value,
+			)
+			if bool(accepted_value):
+				_open_world_session(payload)
 
 
 ## Sends the handshake to the server.
@@ -561,6 +696,11 @@ func _handle_key_exchange_result(payload: Dictionary) -> void:
 
 	_channel_state = SecureChannelType.new_channel(keys["enc_key"], keys["mac_key"])
 	_channel_ready = true
+	if not auto_hello:
+		# The client drives the login itself, so the screen of the login can
+		# ask for the credentials now.
+		channel_ready.emit()
+		return
 	var hello_error: Error = send_hello()
 	if hello_error != OK:
 		push_error("Failed to send the hello packet: %s" % hello_error)
@@ -629,8 +769,10 @@ func send_keepalive() -> Error:
 ##
 ## The keepalive shows the server that the connection is alive, and the
 ## answer of the server keeps the transport from timing the connection out.
+## The client sends it as soon as the protected channel is open, so the
+## session survives the wait on the screen of the login.
 func _send_keepalive_if_due(delta: float) -> void:
-	if not is_connected:
+	if not (_channel_ready or is_connected):
 		_keepalive_accumulator = 0.0
 		return
 	_keepalive_accumulator += delta
@@ -803,6 +945,80 @@ func request_password_change(old_password: String, new_password: String) -> Erro
 		"new_password": new_password,
 	})
 
+
+
+## Opens the session of the world after the server accepted a character.
+##
+## The server puts the player into the world before it answers, so the client
+## marks the session as open here and tells the rest of the client about it.
+func _open_world_session(payload: Dictionary) -> void:
+	var player_id_value: Variant = payload.get("player_id", 0)
+	if not player_id_value is int:
+		return
+	is_connected = true
+	connected.emit()
+	hello_accepted.emit(ProtocolConstantsType.PROTOCOL_VERSION, int(player_id_value))
+
+
+## Registers a login with a password.
+##
+## The message travels inside the protected channel of the connection, so
+## the password is not readable on the wire.
+func request_account_register(login: String, password: String) -> Error:
+	if not _channel_ready:
+		return ERR_UNCONFIGURED
+	if login.strip_edges().is_empty() or password.is_empty():
+		return ERR_INVALID_PARAMETER
+	return send_packet(ProtocolConstantsType.OPCODE_ACCOUNT_REGISTER, {
+		"login": login.strip_edges(),
+		"password": password,
+	})
+
+
+## Logs a player in with the name of the login and the password of it.
+##
+## The answer carries the characters of the login, so the client can show
+## them without asking the server again.
+func request_account_login(login: String, password: String) -> Error:
+	if not _channel_ready:
+		return ERR_UNCONFIGURED
+	if login.strip_edges().is_empty() or password.is_empty():
+		return ERR_INVALID_PARAMETER
+	return send_packet(ProtocolConstantsType.OPCODE_ACCOUNT_LOGIN, {
+		"login": login.strip_edges(),
+		"password": password,
+	})
+
+
+## Opens a character of the account of the player.
+##
+## The secret of the character is only needed for a client that did not log
+## in with the password of the account, so it may be empty.
+func request_character_select(
+	character_id: String,
+	character_token: String = "",
+) -> Error:
+	if not _channel_ready:
+		return ERR_UNCONFIGURED
+	if character_id.strip_edges().is_empty():
+		return ERR_INVALID_PARAMETER
+	_world_entry_pending = true
+	return send_packet(ProtocolConstantsType.OPCODE_CHARACTER_SELECT, {
+		"character_id": character_id.strip_edges(),
+		"character_token": character_token,
+	})
+
+
+## Creates a character for the account of the player.
+func request_character_create(character_name: String) -> Error:
+	if not _channel_ready:
+		return ERR_UNCONFIGURED
+	if character_name.strip_edges().is_empty():
+		return ERR_INVALID_PARAMETER
+	_world_entry_pending = true
+	return send_packet(ProtocolConstantsType.OPCODE_CHARACTER_CREATE, {
+		"character_name": character_name.strip_edges(),
+	})
 
 ## Keeps the identity the server issued for this client.
 ##

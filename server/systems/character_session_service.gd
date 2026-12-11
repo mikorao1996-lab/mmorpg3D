@@ -325,29 +325,13 @@ func _prepare_new_character(
 	password: String,
 	result: Dictionary,
 ) -> Dictionary:
-	var new_character_id: String = _generate_uuid()
-	var new_token: String = generate_token()
-	var character: Dictionary = {
-		"character_id": new_character_id,
-		"character_name": _normalize_character_name(character_name),
-		"character_token_hash": hash_token(new_token),
-		"class_id": _default_class_id,
-		"level": 1,
-		"experience": 0,
-		"gold": _default_gold,
-		"zone_id": _default_zone_id,
-		"position": _default_position,
-		"health": 0.0,
-		"resource": 0.0,
-		"inventory": [],
-		"equipment": {},
-		"quests": {},
-		"password_set": false,
-	}
-	var create_result: Dictionary = _repository.call("create_character", character)
-	if not bool(create_result.get("ok", false)):
-		result["reason"] = "database_error"
+	var created: Dictionary = _create_new_character(character_name)
+	if not bool(created.get("ok", false)):
+		result["reason"] = str(created.get("reason", "database_error"))
 		return {"status": STATUS_FINISHED, "result": result}
+	var character: Dictionary = created["character"]
+	var new_character_id: String = str(character["character_id"])
+	var new_token: String = str(created["character_token"])
 
 	var stage: Dictionary = _prepare_password_stage(
 		new_character_id,
@@ -575,6 +559,147 @@ func release_session(character_id: String) -> void:
 ## Reports whether a peer holds the session of a character.
 func is_session_owner(character_id: String, peer_id: int) -> bool:
 	return int(_active_sessions.get(character_id, 0)) == peer_id
+
+
+## Creates a character and returns the identity of its first session.
+##
+## The service writes the character and hands the secret of the session to
+## the caller, so the account service can bind the character to a login.
+func create_character(character_name: String) -> Dictionary:
+	var created: Dictionary = _create_new_character(character_name)
+	if not bool(created.get("ok", false)):
+		return {
+			"ok": false,
+			"reason": str(created.get("reason", "database_error")),
+			"character_id": "",
+			"character_token": "",
+			"character_name": "",
+			"state": {},
+		}
+	var character: Dictionary = created["character"]
+	_remember_metadata(character)
+	return {
+		"ok": true,
+		"reason": "",
+		"character_id": str(character["character_id"]),
+		"character_token": str(created.get("character_token", "")),
+		"character_name": str(character["character_name"]),
+		"state": _build_restored_state(character),
+	}
+
+
+## Opens a character for a session.
+##
+## The secret of the character is checked against the digest of the
+## database. An empty secret is refused, because a character without a
+## secret would belong to everybody.
+##
+## The secret of the session is new for every opening, so a secret that was
+## captured earlier cannot be used again.
+func open_character(
+	character_id: String,
+	character_token: String,
+	check_token: bool = true,
+) -> Dictionary:
+	var trimmed_id: String = character_id.strip_edges()
+	var trimmed_token: String = character_token.strip_edges()
+	if not CharacterRepositoryType.is_valid_character_id(trimmed_id):
+		return {"ok": false, "reason": "invalid_identity"}
+	var load_result: Dictionary = _repository.call("load_character", trimmed_id)
+	if not bool(load_result.get("ok", false)):
+		return {"ok": false, "reason": "database_error"}
+	if not bool(load_result.get("found", false)):
+		return {"ok": false, "reason": "unknown_character"}
+	var character: Dictionary = load_result["character"]
+	var stored_hash: String = str(character.get("character_token_hash", ""))
+	if not check_token:
+		# The caller has already proven that the client owns the character,
+		# so the secret of the character is not checked again.
+		pass
+	elif stored_hash.is_empty():
+		# A character that predates the identity column has no owner yet, so
+		# the first client that presents a secret claims it.
+		var claim_result: Dictionary = _claim_character(character, trimmed_token)
+		if not bool(claim_result.get("ok", false)):
+			return {"ok": false, "reason": str(claim_result.get("reason", "identity_mismatch"))}
+	elif not _token_matches(trimmed_token, stored_hash):
+		return {"ok": false, "reason": "identity_mismatch"}
+
+	var rotated_token: String = generate_token()
+	character["character_token_hash"] = hash_token(rotated_token)
+	var rotation_result: Dictionary = _repository.call("save_character", character)
+	if not bool(rotation_result.get("ok", false)):
+		return {"ok": false, "reason": "database_error"}
+	_remember_metadata(character)
+	return {
+		"ok": true,
+		"reason": "",
+		"character_id": trimmed_id,
+		"character_token": rotated_token,
+		"character_name": str(character["character_name"]),
+		"state": _build_restored_state(character),
+	}
+
+
+## Reads the data of a character for the list of a login.
+##
+## The result carries the name, the level, the zone, and the class of the
+## character, so the screen of the client can show it without asking the
+## service of the characters again.
+func describe_character(character_id: String) -> Dictionary:
+	var trimmed_id: String = character_id.strip_edges()
+	if not CharacterRepositoryType.is_valid_character_id(trimmed_id):
+		return {"ok": false}
+	var load_result: Dictionary = _repository.call("load_character", trimmed_id)
+	if not bool(load_result.get("ok", false)):
+		return {"ok": false}
+	if not bool(load_result.get("found", false)):
+		return {"ok": false}
+	var character: Dictionary = load_result["character"]
+	return {
+		"ok": true,
+		"character_id": trimmed_id,
+		"character_name": str(character["character_name"]),
+		"level": int(character["level"]),
+		"zone_id": str(character["zone_id"]),
+		"class_id": str(character["class_id"]),
+	}
+
+
+## Creates a character and returns it with the secret of its first session.
+##
+## The character is written with the default values of the world, so a new
+## character starts in the zone of the spawn point with the class of the
+## server.
+func _create_new_character(character_name: String) -> Dictionary:
+	var new_character_id: String = _generate_uuid()
+	var new_token: String = generate_token()
+	var character: Dictionary = {
+		"character_id": new_character_id,
+		"character_name": _normalize_character_name(character_name),
+		"character_token_hash": hash_token(new_token),
+		"class_id": _default_class_id,
+		"level": 1,
+		"experience": 0,
+		"gold": _default_gold,
+		"zone_id": _default_zone_id,
+		"position": _default_position,
+		"health": 0.0,
+		"resource": 0.0,
+		"inventory": [],
+		"equipment": {},
+		"quests": {},
+		"password_set": false,
+	}
+	var create_result: Dictionary = _repository.call("create_character", character)
+	if not bool(create_result.get("ok", false)):
+		return {"ok": false, "reason": "database_error"}
+	return {
+		"ok": true,
+		"reason": "",
+		"character": character,
+		"character_token": new_token,
+	}
 
 
 ## Generates a random identifier for a new character.

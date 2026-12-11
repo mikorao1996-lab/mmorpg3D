@@ -67,6 +67,9 @@ func _ready() -> void:
 
 	client_scene = load("res://client/scenes/main.tscn").instantiate()
 	OS.set_environment("MMORPG3D_SERVER_PORT", str(TEST_PORT))
+	# The check drives the client itself, so the client opens a session of
+	# the world without the screen of the login.
+	OS.set_environment("MMORPG3D_AUTO_LOGIN", "1")
 	add_child(client_scene)
 	dialog_panel = client_scene.get_node("QuestCanvas/NpcDialogPanel")
 	inventory_panel = client_scene.get_node("InventoryCanvas/InventoryPanel")

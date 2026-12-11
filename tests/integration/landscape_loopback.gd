@@ -40,6 +40,9 @@ func _ready() -> void:
 	listener.player_disconnected.connect(server_world.remove_player)
 
 	OS.set_environment("MMORPG3D_SERVER_PORT", str(TEST_PORT))
+	# The check drives the client itself, so the client opens a session of
+	# the world without the screen of the login.
+	OS.set_environment("MMORPG3D_AUTO_LOGIN", "1")
 	client_scene = load("res://client/scenes/main.tscn").instantiate()
 	add_child(client_scene)
 

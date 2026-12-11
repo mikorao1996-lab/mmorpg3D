@@ -1,7 +1,7 @@
 class_name ProtocolConstants
 extends RefCounted
 
-const PROTOCOL_VERSION: int = 11
+const PROTOCOL_VERSION: int = 12
 const SNAPSHOT_CHANNEL: int = 0
 const EVENT_CHANNEL: int = 1
 const ENET_USER_CHANNEL_OFFSET: int = 1
@@ -26,6 +26,15 @@ const SECURE_MAC_SIZE_BYTES: int = 32
 const SECURE_REPLAY_WINDOW: int = 64
 ## The longest password the server accepts in the handshake.
 const MAX_PASSWORD_LENGTH: int = 128
+## The longest login of an account the server accepts.
+##
+## The login is the name a player types into the screen of the client, so it
+## stays short enough to be read at a glance.
+const MAX_LOGIN_LENGTH: int = 32
+## The shortest password the server accepts for a new account.
+const MIN_PASSWORD_LENGTH: int = 4
+## The longest name of a character the server accepts.
+const MAX_CHARACTER_NAME_LENGTH: int = 32
 const PACKET_FLAG_RELIABLE: int = 1
 const PACKET_FLAG_UNRELIABLE: int = 0
 const HANDSHAKE_TIMEOUT_SECONDS: float = 10.0
@@ -68,6 +77,14 @@ const OPCODE_KEY_EXCHANGE: int = 27
 const OPCODE_KEY_EXCHANGE_RESULT: int = 28
 const OPCODE_PASSWORD_CHANGE: int = 29
 const OPCODE_PASSWORD_CHANGE_RESULT: int = 30
+const OPCODE_ACCOUNT_REGISTER: int = 31
+const OPCODE_ACCOUNT_REGISTER_RESULT: int = 32
+const OPCODE_ACCOUNT_LOGIN: int = 33
+const OPCODE_ACCOUNT_LOGIN_RESULT: int = 34
+const OPCODE_CHARACTER_SELECT: int = 35
+const OPCODE_CHARACTER_SELECT_RESULT: int = 36
+const OPCODE_CHARACTER_CREATE: int = 37
+const OPCODE_CHARACTER_CREATE_RESULT: int = 38
 
 
 static func to_transport_channel(protocol_channel: int) -> int:

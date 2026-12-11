@@ -9,7 +9,19 @@ var peer: ENetPacketPeer
 var authenticated: bool = false
 var player_name: String = ""
 var character_id: String = ""
+## The login of the player of this session.
+##
+## The login is empty until the player has sent the password of it, and it
+## stays empty for a client that only knows the secret of a character.
+var account_login: String = ""
+## Reports whether the password of the login was checked.
+var account_authenticated: bool = false
 var connected_at_ms: int = Time.get_ticks_msec()
+## The moment of the last packet of the session.
+##
+## The timeout of the handshake counts from this moment, so a client that
+## waits on the screen of the login keeps its connection alive.
+var last_activity_ms: int = connected_at_ms
 var rate_window_started_ms: int = connected_at_ms
 var requests_in_window: int = 0
 var keepalives_received: int = 0
@@ -26,9 +38,22 @@ func _init(packet_peer: ENetPacketPeer) -> void:
 	peer = packet_peer
 
 
+## Remembers that the session got a packet.
+func touch_activity(now_ms: int) -> void:
+	last_activity_ms = now_ms
+
+
+## Reports whether the session waited too long for the handshake.
+##
+## A session that opened the protected channel is inside the phase of the
+## account: the client may wait on the screen of the login for a while, so
+## the timeout counts the idle time of the session and not the time since
+## the connection.
 func is_handshake_timed_out(now_ms: int) -> bool:
 	if authenticated:
 		return false
+	if secure_ready:
+		return float(now_ms - last_activity_ms) / 1000.0 > ProtocolConstantsType.HANDSHAKE_TIMEOUT_SECONDS
 	return float(now_ms - connected_at_ms) / 1000.0 > ProtocolConstantsType.HANDSHAKE_TIMEOUT_SECONDS
 
 

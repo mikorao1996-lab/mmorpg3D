@@ -81,6 +81,9 @@ func _ready() -> void:
 
 	client_scene = load("res://client/scenes/main.tscn").instantiate()
 	OS.set_environment("MMORPG3D_SERVER_PORT", str(TEST_PORT))
+	# The check drives the client itself, so the client opens a session of
+	# the world without the screen of the login.
+	OS.set_environment("MMORPG3D_AUTO_LOGIN", "1")
 	add_child(client_scene)
 	# The client loads its own copy of the registries; the test hands it the
 	# same data as the server, so the extra enemy is known on both sides.

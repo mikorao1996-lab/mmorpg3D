@@ -15,6 +15,8 @@ const MouseNavigationType: GDScript = preload("res://client/scripts/mouse_naviga
 const ConnectionOptionsType: GDScript = preload("res://shared/net/connection_options.gd")
 const QuestProgressReporterType: GDScript = preload("res://client/scripts/quest_progress_reporter.gd")
 const NpcGreetingTrackerType: GDScript = preload("res://client/scripts/npc_greeting_tracker.gd")
+const AccountFlowType: GDScript = preload("res://client/scripts/account_flow.gd")
+const CharacterIdentityType: GDScript = preload("res://client/scripts/character_identity.gd")
 
 ## The distance of the panels of the interface from the edge of the screen.
 const PANEL_MARGIN: float = 24.0
@@ -46,12 +48,15 @@ const ZONE_PANEL_HEIGHT: float = 148.0
 @onready var chat_panel: PanelContainer = $ChatCanvas/ChatPanel
 @onready var zone_panel: PanelContainer = $ZoneCanvas/ZonePanel
 @onready var hud: HudController = $HudCanvas/Hud
+@onready var login_screen: Control = $AccountCanvas/LoginScreen
+@onready var character_select_screen: Control = $AccountCanvas/CharacterSelectScreen
 
 var _simulation_config: Dictionary = {}
 var _game_data_registry: Dictionary = {}
 var _server_address: String = ProtocolConstantsType.DEFAULT_SERVER_ADDRESS
 var _server_port: int = ProtocolConstantsType.SERVER_PORT
 var _client_net: ClientNet
+var _account_flow = null
 var _local_player_id: int = 0
 var _predicted_position: Vector3 = Vector3.ZERO
 var _has_authoritative_position: bool = false
@@ -132,6 +137,22 @@ const INTERACTION_APPROACH_FACTOR: float = 0.8
 const AUTO_ATTACK_ABILITY: String = "starter_slash"
 ## The argument that starts the scripted demo of the client.
 const SCRIPTED_DEMO_ARGUMENT: String = "--scripted-demo"
+## The argument that starts the client without the screen of the login.
+##
+## The client opens a session of the world on its own with it, so a check of
+## the project can drive the client without the keys of a player.
+const AUTO_LOGIN_ARGUMENT: String = "--auto-login"
+## The environment variable that starts the client without the screen of the
+## login.
+const AUTO_LOGIN_ENVIRONMENT: String = "MMORPG3D_AUTO_LOGIN"
+## The argument that starts the scripted capture of the screens of the login.
+##
+## The capture drives the real screens against a real server and saves a
+## picture of the client at every step.
+const LIVE_CAPTURE_ARGUMENT: String = "--scripted-login"
+## The environment variable that names the file of the identity of the
+## client.
+const IDENTITY_PATH_ENVIRONMENT: String = "MMORPG3D_IDENTITY_PATH"
 ## The NPC of the scripted demo.
 const DEMO_NPC_ID: String = "quest_giver_mira"
 ## The time the demo waits between two requests.
@@ -207,10 +228,112 @@ func _ready() -> void:
 	_client_net.party_result_received.connect(_on_party_result_received)
 	_client_net.zone_transfer_completed.connect(_on_zone_transfer_completed)
 
+	if _auto_login_enabled():
+		# The demo and the checks of the project play the game without the
+		# screen of the login, so the client opens a session on its own and
+		# the screens of the account stay closed.
+		login_screen.visible = false
+		character_select_screen.visible = false
+		call_deferred("_connect_to_server")
+		return
+	_setup_account_flow()
+
+
+## Builds the flow of the login and opens the screen of the login.
+##
+## The screen of the login is the way into the game for an ordinary client:
+## the player signs in with the login and the password of the account and
+## picks a character of it.
+func _setup_account_flow() -> void:
+	_account_flow = AccountFlowType.new()
+	add_child(_account_flow)
+	_account_flow.setup(
+		_client_net,
+		login_screen,
+		character_select_screen,
+		_build_identity(),
+		_zone_name_keys(),
+	)
+	_account_flow.world_entry_ready.connect(_on_world_entry_ready)
+	call_deferred("_start_account_flow")
+
+
+## Starts the flow of the login.
+##
+## The flow starts on the next frame of the game, so the multiplayer of the
+## tree is ready and the peer of the connection can be polled.
+func _start_account_flow() -> void:
+	_account_flow.start(_server_address, _server_port)
+	if _has_user_argument(LIVE_CAPTURE_ARGUMENT):
+		var capture: Node = load("res://tools/live_login_capture.gd").new()
+		add_child(capture)
+		capture.call(
+			"setup",
+			_account_flow,
+			login_screen,
+			character_select_screen,
+		)
+
+
+## Connects the client to the server.
+##
+## The connection starts on the next frame of the game, so the multiplayer of
+## the tree is ready and the peer of the connection can be polled.
+func _connect_to_server() -> void:
 	var error: Error = _client_net.connect_to_server(_server_address, _server_port)
 	if error != OK:
 		status_label.text = tr("connection_failed")
 		push_error("Could not start ENet client: %s" % error)
+
+
+## Reports whether the client opens a session of the world on its own.
+##
+## The demo plays the game without a player at the keys, and the checks of
+## the project drive the client themselves, so both of them skip the screen
+## of the login.
+func _auto_login_enabled() -> bool:
+	if _scripted_demo:
+		return true
+	if _has_user_argument(AUTO_LOGIN_ARGUMENT):
+		return true
+	var environment_value: String = (
+		OS.get_environment(AUTO_LOGIN_ENVIRONMENT).strip_edges().to_lower()
+	)
+	return environment_value == "1" or environment_value == "true"
+
+
+## Builds the identity of the client on this machine.
+##
+## The file of the identity lives in the user directory of the machine. The
+## path comes from the environment, so a check of the project can use its
+## own file instead of the one of the player.
+func _build_identity() -> RefCounted:
+	var identity_path: String = (
+		OS.get_environment(IDENTITY_PATH_ENVIRONMENT).strip_edges()
+	)
+	if identity_path.is_empty():
+		return CharacterIdentityType.new()
+	return CharacterIdentityType.new(identity_path)
+
+
+## Returns the name of every zone of the world, by its identifier.
+##
+## The screen of the choice of a character shows the zone of a character, so
+## it needs the key of the translation of it.
+func _zone_name_keys() -> Dictionary:
+	var name_keys: Dictionary = {}
+	var zones: Dictionary = _simulation_config.get("zones", {})
+	for zone_id: Variant in zones:
+		if not zones[zone_id] is Dictionary:
+			continue
+		name_keys[str(zone_id)] = str((zones[zone_id] as Dictionary).get("name_key", ""))
+	return name_keys
+
+
+## The player is in the world with the character he picked.
+func _on_world_entry_ready(character_id: String, character_name: String) -> void:
+	if not character_name.is_empty():
+		_client_net.player_name = character_name
 
 
 ## Builds the landscape of the zone.
@@ -251,6 +374,8 @@ func _build_interface() -> void:
 	chat_panel.theme = theme
 	zone_panel.theme = theme
 	hud.theme = theme
+	login_screen.theme = theme
+	character_select_screen.theme = theme
 
 	_entity_views = EntityViewManagerType.new()
 	_entity_views.setup(self, _simulation_config, _game_data_registry)
@@ -629,6 +754,8 @@ func _interface_panels() -> Array[Control]:
 	panels.append(npc_dialog_panel)
 	panels.append(quest_tracker_panel)
 	panels.append(zone_panel)
+	panels.append(login_screen)
+	panels.append(character_select_screen)
 	return panels
 
 

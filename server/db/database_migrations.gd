@@ -13,6 +13,10 @@ const MIGRATIONS: Array[Dictionary] = [
 		"version": 3,
 		"file": "res://server/db/migrations/0003_accounts.sql",
 	},
+	{
+		"version": 4,
+		"file": "res://server/db/migrations/0004_account_logins.sql",
+	},
 ]
 
 
@@ -71,13 +75,20 @@ func apply_all(connection: RefCounted) -> Dictionary:
 		if not _is_ok(begin_result):
 			return _contextual_error("Begin migration transaction", begin_result)
 
-		var migration_result: Dictionary = _execute(connection, migration_sql)
-		if not _is_ok(migration_result):
+		var statements: Array[String] = split_statements(migration_sql)
+		if statements.is_empty():
 			return _rollback_failure(
 				connection,
-				"Apply migration %d: %s"
-				% [version, str(migration_result.get("error", "Unknown database error."))],
+				"Migration %d has no statement." % version,
 			)
+		for statement: String in statements:
+			var migration_result: Dictionary = _execute(connection, statement)
+			if not _is_ok(migration_result):
+				return _rollback_failure(
+					connection,
+					"Apply migration %d: %s"
+					% [version, str(migration_result.get("error", "Unknown database error."))],
+				)
 
 		var record_result: Dictionary = _execute(
 			connection,
@@ -100,6 +111,50 @@ func apply_all(connection: RefCounted) -> Dictionary:
 			)
 
 	return {"ok": true, "error": ""}
+
+
+## Splits a migration into the statements of it.
+##
+## The driver of PostgreSQL sends one statement at a time, so a migration
+## with several statements has to be split before it is sent. The splitter
+## leaves the semicolons inside a comment and inside the text of a row
+## alone.
+static func split_statements(sql: String) -> Array[String]:
+	var statements: Array[String] = []
+	var current: String = ""
+	var in_text: bool = false
+	var in_comment: bool = false
+	var index: int = 0
+	while index < sql.length():
+		var character: String = sql[index]
+		if in_comment:
+			if character == "\n":
+				in_comment = false
+				current += character
+			index += 1
+			continue
+		if not in_text and character == "-" and sql.substr(index, 2) == "--":
+			in_comment = true
+			index += 1
+			continue
+		if character == "'":
+			in_text = not in_text
+			current += character
+			index += 1
+			continue
+		if character == ";" and not in_text:
+			var statement: String = current.strip_edges()
+			if not statement.is_empty():
+				statements.append(statement)
+			current = ""
+			index += 1
+			continue
+		current += character
+		index += 1
+	var rest: String = current.strip_edges()
+	if not rest.is_empty():
+		statements.append(rest)
+	return statements
 
 
 func _execute(

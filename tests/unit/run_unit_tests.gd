@@ -79,6 +79,9 @@ const QuestProgressReporterTest: GDScript = preload(
 const NpcGreetingTrackerTest: GDScript = preload(
 	"res://tests/unit/npc_greeting_tracker_test.gd"
 )
+const AccountSessionServiceTest: GDScript = preload(
+	"res://tests/unit/account_session_service_test.gd"
+)
 
 
 func _initialize() -> void:
@@ -221,6 +224,9 @@ func _initialize() -> void:
 		quit(1)
 		return
 	if not NpcGreetingTrackerTest.new().run():
+		quit(1)
+		return
+	if not AccountSessionServiceTest.new().run():
 		quit(1)
 		return
 	print("UNIT_TESTS_OK")
