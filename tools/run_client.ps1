@@ -33,6 +33,11 @@ it walks to the quest giver, takes a quest, defeats the mobs of the quest,
 and hands the quest in. The run of the demo shows the mobs and the quests
 without a player at the keys.
 
+.PARAMETER AutoLogin
+Skips the screens of the account and of the choice of a character. The client
+opens a session of the world with a new character. This is the switch of the
+checks and of the demo, not the way of an ordinary player.
+
 .PARAMETER LogPath
 The file of the log of the client. The default is client.log next to the
 project.
@@ -46,6 +51,7 @@ param(
     [string]$GodotPath = "",
     [switch]$Headless,
     [switch]$ScriptedDemo,
+    [switch]$AutoLogin,
     [string]$LogPath = ""
 )
 
@@ -109,10 +115,12 @@ if ($Headless) {
     # works on a machine without a graphics adapter.
     $godotArguments = @("--headless", "--path", $projectPath)
 }
-if ($ScriptedDemo) {
-    # The arguments of the project go after the separator, so the demo reads
+if ($ScriptedDemo -or $AutoLogin) {
+    # The arguments of the project go after the separator, so the scene reads
     # them from the user arguments of Godot.
-    $godotArguments += @("--", "--scripted-demo")
+    $godotArguments += "--"
+    if ($ScriptedDemo) { $godotArguments += "--scripted-demo" }
+    if ($AutoLogin) { $godotArguments += "--auto-login" }
 }
 
 # Godot writes its warnings to the standard error, and PowerShell turns the
