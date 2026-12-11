@@ -1,7 +1,7 @@
 class_name ProtocolConstants
 extends RefCounted
 
-const PROTOCOL_VERSION: int = 12
+const PROTOCOL_VERSION: int = 13
 const SNAPSHOT_CHANNEL: int = 0
 const EVENT_CHANNEL: int = 1
 const ENET_USER_CHANNEL_OFFSET: int = 1
@@ -42,9 +42,11 @@ const MAX_REQUESTS_PER_SECOND: int = 20
 ## The interval between two keepalives of a client.
 ##
 ## The client sends a keepalive to show that the connection is alive, and
-## the server answers with an acknowledgement. The interval stays inside
-## the timeout of the transport and far below the rate limit of the server.
-const KEEPALIVE_INTERVAL_SECONDS: float = 2.0
+## the server answers with an acknowledgement. The interval is the heartbeat
+## of the protocol: the server knows that a client is gone after a missed
+## keepalive, so it does not have to wait for the timeout of the transport.
+## The interval stays far below the rate limit of the server.
+const KEEPALIVE_INTERVAL_SECONDS: float = 1.0
 const SERVER_PORT: int = 7788
 const DEFAULT_SERVER_ADDRESS: String = "127.0.0.1"
 const OPCODE_HELLO: int = 1
@@ -85,6 +87,20 @@ const OPCODE_CHARACTER_SELECT: int = 35
 const OPCODE_CHARACTER_SELECT_RESULT: int = 36
 const OPCODE_CHARACTER_CREATE: int = 37
 const OPCODE_CHARACTER_CREATE_RESULT: int = 38
+## The goodbye of a client.
+##
+## The client says goodbye before it closes the connection, so the server
+## stores the progress of the character at once and releases the character
+## without waiting for the timeout of the transport.
+const OPCODE_LOGOUT: int = 39
+## The question of the server whether a client is still there.
+##
+## The server asks a client that stopped talking whether it is still there,
+## and it releases the character of the session only when the client does
+## not answer the question.
+const OPCODE_PING: int = 40
+## The answer of a client to the question of the server.
+const OPCODE_PONG: int = 41
 
 
 static func to_transport_channel(protocol_channel: int) -> int:

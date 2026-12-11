@@ -84,6 +84,7 @@ const AccountSessionServiceTest: GDScript = preload(
 )
 const LocaleServiceTest: GDScript = preload("res://tests/unit/locale_service_test.gd")
 const ReconnectSessionTest: GDScript = preload("res://tests/unit/reconnect_session_test.gd")
+const SessionLivenessTest: GDScript = preload("res://tests/unit/session_liveness_test.gd")
 
 
 func _initialize() -> void:
@@ -235,6 +236,9 @@ func _initialize() -> void:
 		quit(1)
 		return
 	if not ReconnectSessionTest.new().run():
+		quit(1)
+		return
+	if not SessionLivenessTest.new().run():
 		quit(1)
 		return
 	print("UNIT_TESTS_OK")

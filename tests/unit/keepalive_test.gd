@@ -22,6 +22,9 @@ func run() -> bool:
 	if interval >= TRANSPORT_TIMEOUT_SECONDS:
 		push_error("The keepalive interval is longer than the timeout of the transport")
 		return false
+	if interval > 1.0:
+		push_error("The keepalive interval is longer than the heartbeat of the protocol")
+		return false
 	if 1.0 / interval >= float(ProtocolConstantsType.MAX_REQUESTS_PER_SECOND):
 		push_error("The keepalive uses more requests than the server accepts")
 		return false

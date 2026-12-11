@@ -29,15 +29,16 @@ const SecureChannelType: GDScript = preload("res://shared/protocol/secure_channe
 const ServerKeyProviderType: GDScript = preload("res://server/net/server_key_provider.gd")
 const PROJECT_LOGGER: GDScript = preload("res://shared/logging/project_logger.gd")
 const CryptoJobsType: GDScript = preload("res://server/crypto/crypto_jobs.gd")
+const SessionLivenessType: GDScript = preload("res://server/net/session_liveness.gd")
 
-## The time a session may stay silent before the server treats it as gone.
+## The number of clients the server accepts at the same time.
 ##
-## The client sends a keepalive every two seconds, so a session that is quiet
-## for a few seconds belongs to a client that lost its connection. The
-## server releases such a session, so a player that comes back after a
-## broken connection enters the world instead of waiting for the timeout of
-## the transport.
-const STALE_SESSION_SECONDS: float = 6.0
+## A client that comes back after a broken connection opens a new connection
+## before the server noticed the loss of the old one, so the number of the
+## connections of the server grows for a moment. The limit leaves room for
+## that moment, so a storm of reconnects does not fill the server with
+## refused connections.
+const MAX_CLIENTS: int = 128
 
 ## The kinds of the jobs the listener waits for.
 ##
@@ -77,6 +78,26 @@ var _crypto_pool: RefCounted = null
 ## The key of the map is the id of the job, and the value carries the peer
 ## the job belongs to and the kind of the job.
 var _pending_jobs: Dictionary = {}
+## The liveness of the sessions of the server.
+##
+## The liveness tells the server which sessions stopped talking, so the
+## server can ask them whether they are still there and release the ones
+## that do not answer.
+var _liveness: RefCounted = SessionLivenessType.new()
+## The releases of the sessions of the server.
+##
+## Every release carries the identifier of the character, the reason of it,
+## and the moment of it, so a check of the server can see why a character
+## was released.
+var _session_releases: Array[Dictionary] = []
+## The number of the questions the server asked the clients.
+var _questions_asked: int = 0
+## The peers that left and wait for the packets of their connection.
+##
+## The transport reports the loss of a connection before the packets of that
+## connection are read, so the goodbye of a client would be lost. The
+## cleanup of the session waits for the packets of the connection.
+var _disconnected_peers: Array[int] = []
 
 
 ## Sets the service that resolves the identity of a handshake.
@@ -94,11 +115,13 @@ func set_character_service(service: RefCounted) -> void:
 
 ## Reports whether the session that holds a character is gone.
 ##
-## The client of a session sends a keepalive every two seconds, so a session
-## that is quiet for a few seconds belongs to a client that lost its
-## connection. The server releases such a session and stores the progress of
-## the character, so a player that comes back after a broken connection
-## enters the world with the state of the old session.
+## The client of a session sends a keepalive every second, so a session that
+## is quiet for a moment belongs to a client that lost its connection. The
+## server asks such a client whether it is still there and waits for the
+## answer, and it releases the session only when the answer does not come.
+## The progress of the character is stored before the session is released, so
+## a player that comes back after a broken connection enters the world with
+## the state of the old session.
 func _probe_stale_session(character_id: String, peer_id: int) -> bool:
 	if character_service == null:
 		return false
@@ -111,25 +134,123 @@ func _probe_stale_session(character_id: String, peer_id: int) -> bool:
 		# stale and has to go.
 		character_service.call("release_session", character_id)
 		return true
+	# The session of the peer is still there. The server asks it whether
+	# it is alive when it stopped talking, and the session is released when
+	# the answer does not come. A session that answers keeps the character
+	# of the session.
 	var silence_seconds: float = float(
 		Time.get_ticks_msec() - int(owner_session.get("last_activity_ms"))
 	) / 1000.0
-	if silence_seconds < STALE_SESSION_SECONDS:
+	if silence_seconds < SessionLivenessType.SILENCE_SECONDS:
 		return false
-	PROJECT_LOGGER.log_info(
-		"Peer %d is silent for %.1f s, the session of the character %s is released"
-		% [owner_id, silence_seconds, character_id]
+	_ask_session(owner_session, owner_id)
+	return false
+
+
+## Asks a quiet session whether it is still there.
+##
+## The question goes to the client of the session, and the client answers it
+## at once. A session that answers keeps its character, so two sessions
+## never hold the same character at the same time.
+func _ask_session(session: RefCounted, peer_id: int) -> void:
+	if not bool(session.get("secure_ready")):
+		# The client of the session cannot read a protected question yet,
+		# so the server waits for the transport.
+		return
+	if bool(_liveness.call("is_waiting", peer_id)):
+		return
+	var now_ms: int = Time.get_ticks_msec()
+	var send_error: Error = session.send(
+		ProtocolConstantsType.OPCODE_PING,
+		{"nonce": str(now_ms)},
 	)
-	_log_session_release(owner_id, character_id, "silence", silence_seconds)
-	# The world stores the progress of the character before the session is
-	# released, so the new client gets the state of the old session.
-	player_disconnected.emit(owner_id)
-	character_service.call("release_session", character_id)
-	sessions.erase(owner_id)
-	_drop_pending_jobs(owner_id)
+	if send_error != OK:
+		return
+	_liveness.call("ask", peer_id, now_ms)
+	_questions_asked += 1
+	PROJECT_LOGGER.log_info(
+		"Peer %d is silent for %.2f s, the server asks it whether it is still there"
+		% [
+			peer_id,
+			float(now_ms - int(session.get("last_activity_ms"))) / 1000.0,
+		]
+	)
+
+
+## Asks the sessions that stopped talking whether they are still there.
+##
+## The check runs with every poll of the server, so a client that lost its
+## connection is noticed in a moment. The client does not hold its character
+## and its place on the server for the timeout of the transport, so a player
+## that comes back enters the world without waiting.
+func _check_liveness() -> void:
+	var now_ms: int = Time.get_ticks_msec()
+	var gone_peers: Array[int] = []
+	for peer_id: int in sessions:
+		var session: RefCounted = sessions[peer_id]
+		if not bool(session.get("authenticated")):
+			continue
+		var state: String = str(_liveness.call(
+			"evaluate",
+			peer_id,
+			int(session.get("last_activity_ms")),
+			now_ms,
+		))
+		if state == SessionLivenessType.STATE_ASK:
+			_ask_session(session, peer_id)
+			continue
+		if state == SessionLivenessType.STATE_GONE:
+			gone_peers.append(peer_id)
+	for peer_id: int in gone_peers:
+		var gone_session: RefCounted = sessions.get(peer_id)
+		if gone_session == null:
+			continue
+		_release_dead_session(
+			peer_id,
+			str(gone_session.get("character_id")),
+			now_ms,
+		)
+
+
+## Releases the session of a client that did not answer the question of the
+## server.
+##
+## The world stores the progress of the character before the session is
+## released, so the new client gets the state of the old session.
+func _release_dead_session(peer_id: int, character_id: String, now_ms: int) -> void:
+	var session: RefCounted = sessions.get(peer_id)
+	var silence_seconds: float = 0.0
+	if session != null:
+		silence_seconds = float(
+			now_ms - int(session.get("last_activity_ms"))
+		) / 1000.0
+	_log_session_release(peer_id, character_id, "no_answer", silence_seconds)
+	if session != null and bool(session.get("authenticated")):
+		player_disconnected.emit(peer_id)
+	if character_service != null and not character_id.is_empty():
+		character_service.call("release_session", character_id)
+	sessions.erase(peer_id)
+	_liveness.call("forget", peer_id)
+	_drop_pending_jobs(peer_id)
 	if peer != null:
-		peer.disconnect_peer(owner_id)
-	return true
+		peer.disconnect_peer(peer_id)
+
+
+## Releases the session of a client that says goodbye.
+##
+## The client says goodbye before it closes the connection, so the server
+## stores the progress of the character at once and does not wait for the
+## timeout of the transport.
+func _handle_logout(session: RefCounted, peer_id: int) -> void:
+	var character_id: String = str(session.get("character_id"))
+	_log_session_release(peer_id, character_id, "logout", 0.0)
+	if bool(session.get("authenticated")):
+		player_disconnected.emit(peer_id)
+	if character_service != null and not character_id.is_empty():
+		character_service.call("release_session", character_id)
+	sessions.erase(peer_id)
+	_liveness.call("forget", peer_id)
+	_drop_pending_jobs(peer_id)
 
 
 ## Writes the release of a session into the log of the server.
@@ -145,16 +266,34 @@ func _log_session_release(
 	reason: String,
 	silence_seconds: float,
 ) -> void:
+	var at_unix: float = Time.get_unix_time_from_system()
+	_session_releases.append({
+		"peer_id": peer_id,
+		"character_id": character_id,
+		"reason": reason,
+		"at_unix": at_unix,
+		"silence_seconds": silence_seconds,
+	})
 	PROJECT_LOGGER.log_info(
 		"Session release: character=%s peer=%d reason=%s at_unix=%.3f silence_s=%.2f"
 		% [
 			character_id,
 			peer_id,
 			reason,
-			Time.get_unix_time_from_system(),
+			at_unix,
 			silence_seconds,
 		]
 	)
+
+
+## Returns the releases of the sessions of the server.
+func get_session_releases() -> Array[Dictionary]:
+	return _session_releases
+
+
+## Returns the number of the questions the server asked the clients.
+func get_questions_asked() -> int:
+	return _questions_asked
 
 
 ## Sets the service that owns the logins of the players.
@@ -188,7 +327,7 @@ func start(port: int = ProtocolConstantsType.SERVER_PORT) -> bool:
 			push_error("The server has no long term key for the protected channel")
 			return false
 	peer = ENetMultiplayerPeer.new()
-	var error: Error = peer.create_server(port, 50, 2, 0, 0)
+	var error: Error = peer.create_server(port, MAX_CLIENTS, 2, 0, 0)
 	if error != OK:
 		push_error("Failed to start ENet server: %s" % error)
 		return false
@@ -208,7 +347,10 @@ func poll() -> void:
 		var packet: PackedByteArray = peer.get_packet()
 		handle_packet(peer_id, channel, packet)
 
+	_release_disconnected_peers()
+
 	_poll_crypto_jobs()
+	_check_liveness()
 
 	var now_ms: int = Time.get_ticks_msec()
 	var timed_out_peers: Array[int] = []
@@ -279,6 +421,21 @@ func handle_packet(peer_id: int, channel: int, packet: PackedByteArray) -> void:
 			session.send(ProtocolConstantsType.OPCODE_KEEPALIVE_ACK)
 		else:
 			push_warning("Keepalive before the protected channel from peer %d" % peer_id)
+	elif opcode == ProtocolConstantsType.OPCODE_PING:
+		# The server asks whether the client is still there, so the client
+		# answers at once. The answer tells the server that the session is
+		# alive, so the server keeps the character of the session.
+		_liveness.call("answered", peer_id)
+		session.send(
+			ProtocolConstantsType.OPCODE_PONG,
+			{"nonce": str(payload.get("nonce", ""))},
+		)
+	elif opcode == ProtocolConstantsType.OPCODE_PONG:
+		# The client answered the question of the server, so the session is
+		# alive and the server does not release the character of the session.
+		_liveness.call("answered", peer_id)
+	elif opcode == ProtocolConstantsType.OPCODE_LOGOUT:
+		_handle_logout(session, peer_id)
 	elif opcode == ProtocolConstantsType.OPCODE_MOVE_INPUT:
 		handle_movement_intent(session, peer_id, payload)
 	elif opcode == ProtocolConstantsType.OPCODE_ZONE_TRANSFER:
@@ -1293,7 +1450,26 @@ func send_trade_result(peer_id: int, result: Dictionary) -> void:
 		push_warning("Failed to send trade result to peer %d: %s" % [peer_id, send_error])
 
 
+## Remembers that the transport lost the connection of a peer.
+##
+## The transport reports the loss of a connection before the packets of that
+## connection are read, so the goodbye of the client would be lost. The
+## cleanup of the session waits for the packets of the connection.
 func _on_peer_disconnected(peer_id: int) -> void:
+	if _disconnected_peers.has(peer_id):
+		return
+	_disconnected_peers.append(peer_id)
+
+
+## Releases the sessions of the peers that left.
+func _release_disconnected_peers() -> void:
+	for peer_id: int in _disconnected_peers:
+		_release_peer_session(peer_id)
+	_disconnected_peers.clear()
+
+
+## Releases the session of a peer that left.
+func _release_peer_session(peer_id: int) -> void:
 	if not sessions.has(peer_id):
 		return
 	var session: RefCounted = sessions[peer_id]
@@ -1302,7 +1478,7 @@ func _on_peer_disconnected(peer_id: int) -> void:
 	) / 1000.0
 	_log_session_release(
 		peer_id,
-		str(session.get("character_id", "")),
+		str(session.get("character_id")),
 		"transport",
 		silence_seconds,
 	)
@@ -1317,6 +1493,7 @@ func _on_peer_disconnected(peer_id: int) -> void:
 	if character_service != null and not str(session.character_id).is_empty():
 		character_service.call("release_session", str(session.character_id))
 	sessions.erase(peer_id)
+	_liveness.call("forget", peer_id)
 	_drop_pending_jobs(peer_id)
 
 

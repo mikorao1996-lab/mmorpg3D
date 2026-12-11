@@ -4,7 +4,7 @@ const ProtocolConstantsType: GDScript = preload("res://shared/protocol/protocol_
 
 
 func run() -> bool:
-	if ProtocolConstantsType.PROTOCOL_VERSION != 12:
+	if ProtocolConstantsType.PROTOCOL_VERSION != 13:
 		push_error("Unexpected protocol version")
 		return false
 	if (
@@ -66,6 +66,13 @@ func run() -> bool:
 		push_error("The opcodes of the secure channel must differ")
 		return false
 	if (
+		ProtocolConstantsType.OPCODE_LOGOUT == ProtocolConstantsType.OPCODE_PING
+		or ProtocolConstantsType.OPCODE_LOGOUT == ProtocolConstantsType.OPCODE_PONG
+		or ProtocolConstantsType.OPCODE_PING == ProtocolConstantsType.OPCODE_PONG
+	):
+		push_error("The opcodes of the liveness of a session must differ")
+		return false
+	if (
 		ProtocolConstantsType.OPCODE_ACCOUNT_REGISTER
 		== ProtocolConstantsType.OPCODE_ACCOUNT_REGISTER_RESULT
 		or ProtocolConstantsType.OPCODE_ACCOUNT_LOGIN
@@ -100,6 +107,9 @@ func run() -> bool:
 		ProtocolConstantsType.OPCODE_CHARACTER_SELECT_RESULT,
 		ProtocolConstantsType.OPCODE_CHARACTER_CREATE,
 		ProtocolConstantsType.OPCODE_CHARACTER_CREATE_RESULT,
+		ProtocolConstantsType.OPCODE_LOGOUT,
+		ProtocolConstantsType.OPCODE_PING,
+		ProtocolConstantsType.OPCODE_PONG,
 	]
 	for opcode: int in new_opcodes:
 		for known_opcode: int in [
