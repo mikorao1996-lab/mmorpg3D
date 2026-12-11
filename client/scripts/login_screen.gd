@@ -17,8 +17,7 @@ signal resume_requested()
 signal language_changed(locale: String)
 
 const PANEL_WIDTH: float = 420.0
-const LOCALE_ENGLISH: String = "en"
-const LOCALE_RUSSIAN: String = "ru"
+const LocaleServiceType: GDScript = preload("res://client/scripts/locale_service.gd")
 
 var _title_label: Label = null
 var _login_caption: Label = null
@@ -32,6 +31,11 @@ var _language_caption: Label = null
 var _language_option: OptionButton = null
 var _status_label: Label = null
 var _error_label: Label = null
+## The name of the character the client can come back to.
+##
+## The name is kept, so the text of the button can be read again in the
+## language of the player after the language of the interface changed.
+var _resume_character_name: String = ""
 var _busy: bool = false
 ## Reports whether the client reached the server.
 ##
@@ -126,8 +130,8 @@ func _build_layout() -> void:
 
 	_language_option = OptionButton.new()
 	_language_option.name = "LanguageOption"
-	_language_option.add_item("English")
-	_language_option.add_item("Русский")
+	for language: Dictionary in LocaleServiceType.LANGUAGES:
+		_language_option.add_item(str(language["title"]))
 	_language_option.item_selected.connect(_on_language_selected)
 	language_row.add_child(_language_option)
 
@@ -150,8 +154,9 @@ func _build_layout() -> void:
 func set_resume_character(character_name: String) -> void:
 	if _resume_button == null:
 		return
+	_resume_character_name = character_name
 	_resume_button.visible = not character_name.strip_edges().is_empty()
-	_resume_button.text = tr("account_resume_button") % character_name
+	_refresh_resume_text()
 
 
 ## Shows the state of the connection in the status line.
@@ -265,6 +270,8 @@ func refresh_texts() -> void:
 	_register_button.text = tr("account_register_button")
 	_language_caption.text = tr("account_language_caption")
 	_login_edit.placeholder_text = tr("account_login_placeholder")
+	_refresh_resume_text()
+	_sync_language_selection()
 
 
 func _on_login_pressed() -> void:
@@ -285,8 +292,46 @@ func _on_resume_pressed() -> void:
 	resume_requested.emit()
 
 
-func _on_language_selected(index: int) -> void:
-	if index == 1:
-		language_changed.emit(LOCALE_RUSSIAN)
+## Selects the language at the given position of the list.
+##
+## The helper lets a check of the project choose a language the same way a
+## player does, so the list of the languages and the text of the screen always
+## agree with each other.
+func select_language(index: int) -> void:
+	if _language_option == null:
 		return
-	language_changed.emit(LOCALE_ENGLISH)
+	if index < 0 or index >= LocaleServiceType.LANGUAGES.size():
+		return
+	_language_option.select(index)
+	_on_language_selected(index)
+
+
+## Shows the language of the interface in the list of the languages.
+##
+## The list follows the language of the screen, so a player never reads a list
+## that names one language while the text of the screen is in another one.
+func _sync_language_selection() -> void:
+	if _language_option == null:
+		return
+	_language_option.select(LocaleServiceType.current_language_index())
+
+
+## Reads the text of the button of the return to the last character.
+##
+## The name of the character comes from the disk of the client, so the text
+## is built again in the language of the player.
+func _refresh_resume_text() -> void:
+	if _resume_button == null:
+		return
+	if _resume_character_name.strip_edges().is_empty():
+		_resume_button.text = ""
+		return
+	var template: String = tr("account_resume_button")
+	if template.contains("%s"):
+		_resume_button.text = template % _resume_character_name
+		return
+	_resume_button.text = "%s %s" % [template, _resume_character_name]
+
+
+func _on_language_selected(index: int) -> void:
+	language_changed.emit(LocaleServiceType.language_code(index))

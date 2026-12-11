@@ -38,6 +38,10 @@ var _selected_slot_id: String = ""
 var _selected_level: int = 1
 var _equipment_items: Dictionary = {}
 var _render_signature: String = ""
+## The state the panel shows, kept to read the texts again in a new language.
+var _last_inventory: Array = []
+var _last_equipment: Dictionary = {}
+var _last_level: int = 1
 
 
 func _ready() -> void:
@@ -63,11 +67,28 @@ func update_view(
 	if signature == _render_signature:
 		return
 	_render_signature = signature
+	_last_inventory = inventory.duplicate(true)
+	_last_equipment = equipment.duplicate(true)
+	_last_level = level
 	_selected_level = level
 	_header_label.text = tr("inventory_panel_title") % level
 	_render_equipment(equipment, level)
 	_render_inventory(inventory, level)
 	_render_bonuses(equipment)
+	_render_selection()
+
+
+## Reads the texts of the panel in the language of the player.
+##
+## The panel is built once, so its texts are read again when the language of
+## the interface changes. The rows of the items are built again as well, so
+## the names of the items follow the new language.
+func refresh_texts() -> void:
+	_ensure_layout()
+	_header_label.text = tr("inventory_panel_title") % _last_level
+	_render_equipment(_last_equipment, _last_level)
+	_render_inventory(_last_inventory, _last_level)
+	_render_bonuses(_last_equipment)
 	_render_selection()
 
 

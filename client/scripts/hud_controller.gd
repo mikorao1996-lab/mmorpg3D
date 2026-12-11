@@ -53,6 +53,11 @@ var _slot_overlays: Array[ColorRect] = []
 var _slot_item_ids: Array[String] = []
 var _experience_bar: ProgressBar = null
 var _quick_buttons: Dictionary = {}
+## The last state of the character the frame shows.
+##
+## The state is kept, so the texts of the frame can be read again in a new
+## language without waiting for the next snapshot of the server.
+var _last_unit_state: Array = []
 
 
 ## Builds the widgets and reads the registries of the game.
@@ -77,6 +82,14 @@ func update_unit_frame(
 ) -> void:
 	if _unit_frame == null:
 		return
+	_last_unit_state = [
+		level,
+		health,
+		max_health,
+		resource,
+		max_resource,
+		gold,
+	]
 	_unit_level_badge.text = tr("hud_level_badge") % level
 	_health_bar.max_value = maxf(max_health, 1.0)
 	_health_bar.value = clampf(health, 0.0, maxf(max_health, 1.0))
@@ -427,6 +440,49 @@ func _build_badge_style() -> StyleBoxFlat:
 	style.content_margin_top = 1
 	style.content_margin_bottom = 1
 	return style
+
+
+## Reads the texts of the display in the language of the player.
+##
+## The display is built once, so its texts are read again when the language of
+## the interface changes.
+func refresh_texts() -> void:
+	if _unit_frame == null:
+		return
+	_unit_name_label.text = tr("hud_unit_name")
+	if _last_unit_state.size() == 6:
+		update_unit_frame(
+			int(_last_unit_state[0]),
+			float(_last_unit_state[1]),
+			float(_last_unit_state[2]),
+			float(_last_unit_state[3]),
+			float(_last_unit_state[4]),
+			int(_last_unit_state[5]),
+		)
+	else:
+		_unit_level_badge.text = tr("hud_level_badge") % 1
+		_gold_label.text = tr("hud_gold") % 0
+	if is_zero_approx(_target_frame.modulate.a):
+		_target_name_label.text = tr("hud_target_empty")
+		_target_level_label.text = tr("hud_target_level") % 1
+	for index: int in range(ABILITY_SLOT_COUNT):
+		if index >= _slot_buttons.size():
+			break
+		var ability_id: String = ABILITY_IDS[index]
+		var ability: Dictionary = _registry.get("abilities", {}).get(ability_id, {})
+		var ability_name: String = tr(str(ability.get("name_key", ability_id)))
+		var button: Button = _slot_buttons[index]
+		button.text = ability_name
+		button.tooltip_text = tr("hud_slot_ability_tooltip") % [
+			ability_name,
+			HOTKEYS[index],
+		]
+	for action: String in QUICK_ACTIONS:
+		var button: Button = _quick_buttons.get(action, null)
+		if button == null:
+			continue
+		button.text = tr("hud_quick_%s" % action)
+		button.tooltip_text = tr("hud_quick_%s_tooltip" % action)
 
 
 ## Sends the request of an ability.

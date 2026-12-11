@@ -613,6 +613,29 @@ func update_nameplates(
 			]
 
 
+## Reads the texts of the names in the language of the player.
+##
+## The names above the heads are written once, when the view of an entity is
+## built, so they are written again when the language of the interface
+## changes.
+func refresh_texts() -> void:
+	for mob_id: String in _mob_nameplates:
+		var nameplate: Dictionary = _mob_nameplates[mob_id]
+		if nameplate.is_empty():
+			continue
+		var mob_def: Dictionary = mob_definition(mob_id)
+		nameplate["label"].text = tr("nameplate_mob_name") % [
+			tr(str(mob_def.get("name_key", mob_id))),
+			int(mob_def.get("level", 1)),
+		]
+	for npc_id: String in _npc_nameplates:
+		var nameplate: Dictionary = _npc_nameplates[npc_id]
+		if nameplate.is_empty():
+			continue
+		var npc_definition: Dictionary = _registry.get("npcs", {}).get(npc_id, {})
+		nameplate["label"].text = tr(str(npc_definition.get("name_key", npc_id)))
+
+
 ## Returns the color of the body of a mob.
 ##
 ## The registry may carry a color for the kind of the mob, so the player tells

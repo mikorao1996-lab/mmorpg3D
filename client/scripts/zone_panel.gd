@@ -13,6 +13,7 @@ var _config: Dictionary = {}
 var _current_zone_id: String = ""
 var _zone_rows: VBoxContainer = null
 var _status_label: Label = null
+var _title_label: Label = null
 
 
 func _ready() -> void:
@@ -59,14 +60,14 @@ func _ensure_layout() -> void:
 	root.add_theme_constant_override("separation", 2)
 	add_child(root)
 
-	var title_label: Label = Label.new()
-	title_label.name = "TitleLabel"
-	title_label.text = tr("zone_panel_title")
-	title_label.add_theme_color_override("font_color", Color(0.95, 0.8, 0.45))
-	title_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.85))
-	title_label.add_theme_constant_override("shadow_offset_x", 1)
-	title_label.add_theme_constant_override("shadow_offset_y", 1)
-	root.add_child(title_label)
+	_title_label = Label.new()
+	_title_label.name = "TitleLabel"
+	_title_label.text = tr("zone_panel_title")
+	_title_label.add_theme_color_override("font_color", Color(0.95, 0.8, 0.45))
+	_title_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.85))
+	_title_label.add_theme_constant_override("shadow_offset_x", 1)
+	_title_label.add_theme_constant_override("shadow_offset_y", 1)
+	root.add_child(_title_label)
 
 	_zone_rows = VBoxContainer.new()
 	_zone_rows.name = "ZoneRows"
@@ -79,6 +80,17 @@ func _ensure_layout() -> void:
 	_status_label.add_theme_constant_override("shadow_offset_x", 1)
 	_status_label.add_theme_constant_override("shadow_offset_y", 1)
 	root.add_child(_status_label)
+
+
+## Reads the texts of the panel in the language of the player.
+##
+## The panel is built once, so its texts are read again when the language of
+## the interface changes. The list of the zones is built again as well, so the
+## names of the zones follow the new language.
+func refresh_texts() -> void:
+	_ensure_layout()
+	_title_label.text = tr("zone_panel_title")
+	_rebuild()
 
 
 ## Rebuilds the list of the zones.

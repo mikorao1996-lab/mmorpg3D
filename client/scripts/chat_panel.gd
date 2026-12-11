@@ -220,6 +220,26 @@ func _on_panel_hover_exited() -> void:
 	_apply_background(BACKGROUND_ALPHA_IDLE)
 
 
+## Reads the texts of the panel in the language of the player.
+##
+## The panel is built once, so its texts are read again when the language of
+## the interface changes. The messages of the history are rendered from the
+## messages of the server, so they follow the new language as well.
+func refresh_texts() -> void:
+	_ensure_layout()
+	_channel_label.text = tr("chat_channel_zone") if _active_channel == CHANNEL_SAY else tr(
+		"chat_channel_party"
+	)
+	_say_button.text = tr("chat_channel_zone")
+	_party_button.text = tr("chat_channel_party")
+	_all_button.text = tr("chat_filter_all")
+	_system_button.text = tr("chat_filter_system")
+	_input.placeholder_text = tr("chat_input_placeholder")
+	_send_button.text = tr("chat_action_send")
+	_render_history()
+	_render_party()
+
+
 ## Shows only the messages of the chosen filter.
 func _on_filter_pressed(filter: String) -> void:
 	_history_filter = filter

@@ -29,6 +29,10 @@ var _gold: int = 0
 var _level: int = 1
 ## The quests of the NPC as the server reported them.
 var _quest_entries: Array = []
+## The name and the speech of the NPC, kept to read the texts again in a new
+## language.
+var _npc_name_key: String = ""
+var _npc_dialogue_key: String = ""
 
 
 func _ready() -> void:
@@ -61,6 +65,8 @@ func show_npc(
 ) -> void:
 	_ensure_layout()
 	_npc_id = npc_id
+	_npc_name_key = name_key
+	_npc_dialogue_key = dialogue_key
 	_vendor_items = vendor_items.duplicate()
 	_inventory = inventory.duplicate()
 	_gold = gold
@@ -70,6 +76,25 @@ func show_npc(
 	_render_quests(quests)
 	_render_trade()
 	show()
+
+
+## Reads the texts of the panel in the language of the player.
+##
+## The panel is built once, so its texts are read again when the language of
+## the interface changes. The quests and the trade of the NPC are built again
+## as well, so their texts follow the new language.
+func refresh_texts() -> void:
+	_ensure_layout()
+	if _npc_id.is_empty():
+		return
+	_title_label.text = tr(_npc_name_key) if not _npc_name_key.is_empty() else tr(
+		"dialogue_title"
+	)
+	_dialogue_label.text = (
+		tr(_npc_dialogue_key) if not _npc_dialogue_key.is_empty() else ""
+	)
+	_render_quests(_quest_entries)
+	_render_trade()
 
 
 ## Hides the panel and forgets the current NPC.

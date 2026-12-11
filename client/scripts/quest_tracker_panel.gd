@@ -12,6 +12,9 @@ var _item_definitions: Dictionary = {}
 var _mob_definitions: Dictionary = {}
 var _quest_definitions: Dictionary = {}
 var _render_signature: String = ""
+## The quests the tracker shows, kept to read the texts again in a new
+## language.
+var _last_quests: Array = []
 
 
 func _ready() -> void:
@@ -37,7 +40,19 @@ func update_view(quests: Array) -> void:
 	if signature == _render_signature:
 		return
 	_render_signature = signature
+	_last_quests = quests.duplicate(true)
 	_render_quests(quests)
+
+
+## Reads the texts of the tracker in the language of the player.
+##
+## The tracker is built once, so its texts are read again when the language of
+## the interface changes. The rows of the quests are built again as well, so
+## the names of the quests follow the new language.
+func refresh_texts() -> void:
+	_ensure_layout()
+	_title_label.text = tr("quest_tracker_title")
+	_render_quests(_last_quests)
 
 
 func _ensure_layout() -> void:

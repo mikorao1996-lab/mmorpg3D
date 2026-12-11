@@ -46,6 +46,16 @@ func push_message(message: String) -> void:
 		oldest.queue_free()
 
 
+## Reads the texts of the log in the language of the player.
+##
+## The log is built once, so its title is read again when the language of the
+## interface changes. The lines of the log stay as they were written, because
+## they report what happened in the world.
+func refresh_texts() -> void:
+	_ensure_layout()
+	_title_label.text = tr("quest_log_title")
+
+
 ## Builds the background of the log.
 ##
 ## The background is dark and see-through, so the log keeps its own place over
