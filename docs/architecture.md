@@ -14,7 +14,8 @@ in the client. Every claim points at the file and the line that implements it.
 `shared/` holds the code both sides run. It must not reach into a client UI or a
 server session.
 
-- `shared/protocol/protocol_constants.gd` — the protocol version (11), the two
+- `shared/protocol/protocol_constants.gd` — the protocol version (13: the
+  secure channel of v11, the accounts of v12, the fast liveness of v13), the two
   protocol channels (`SNAPSHOT_CHANNEL` 0 and `EVENT_CHANNEL` 1 at
   `shared/protocol/protocol_constants.gd:5` and
   `shared/protocol/protocol_constants.gd:6`), the size limit of a packet
