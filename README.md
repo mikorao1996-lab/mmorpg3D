@@ -594,14 +594,22 @@ languages of the sign-in screen as well: the list shows the language of the
 interface, the choice of another language reads the texts of the screen again
 in that language, and the language of the interface comes back afterwards.
 
+The fifteenth integration scene checks the disconnect and the reconnect of a
+character: the client takes a quest, defeats a mob, picks up the loot and
+equips it, then a second client with the same secret is refused with
+`character_in_use` and the secret of the character in the database stays the
+same. A client with a foreign secret is refused with `identity_mismatch`,
+and the client that comes back finds the state of its character character by
+character the same as before the disconnect.
+
 The runner starts every scene of the list and stops at the first failure. A
-finished run of the fourteen scenes of the project prints fourteen tokens
+finished run of the fifteen scenes of the project prints fifteen tokens
 `COMBAT_LOOPBACK_OK`, `CLIENT_UI_LOOPBACK_OK`, `QUEST_LOOPBACK_OK`,
 `NPC_BEHAVIOR_LOOPBACK_OK`, `TRADE_LOOPBACK_OK`, `CHAT_LOOPBACK_OK`,
 `LANDSCAPE_LOOPBACK_OK`, `HUB_CONTENT_LOOPBACK_OK`,
-`PERSISTENCE_LOOPBACK_OK`, `ZONE_CONTENT_LOOPBACK_OK`,
-`KEEPALIVE_LOOPBACK_OK`, `AUTH_LOOPBACK_OK`, `ACCOUNT_LOGIN_LOOPBACK_OK`,
-and `ACCOUNT_UI_LOOPBACK_OK`.
+`PERSISTENCE_LOOPBACK_OK`, `RECONNECT_LOOPBACK_OK`,
+`ZONE_CONTENT_LOOPBACK_OK`, `KEEPALIVE_LOOPBACK_OK`, `AUTH_LOOPBACK_OK`,
+`ACCOUNT_LOGIN_LOOPBACK_OK`, and `ACCOUNT_UI_LOOPBACK_OK`.
 
 ## Load test
 
@@ -779,6 +787,7 @@ The run below is against the live PostgreSQL 18.1 of the machine: 50 bots,
 | Secret of the client matches the database | 25 of 25 |
 | Server CPU, load phase, mean / peak | 39.7 % / 616.6 % |
 | Server memory, peak | 117.5 MB |
+| Snapshots per bot | 9.54 Hz |
 
 The three numbers of the check:
 
