@@ -255,6 +255,7 @@ func _setup_account_flow() -> void:
 		_zone_name_keys(),
 	)
 	_account_flow.world_entry_ready.connect(_on_world_entry_ready)
+	_account_flow.locale_changed.connect(_on_locale_changed)
 	call_deferred("_start_account_flow")
 
 
@@ -273,6 +274,32 @@ func _start_account_flow() -> void:
 			login_screen,
 			character_select_screen,
 		)
+
+
+## The player changed the language of the interface.
+##
+## The client reads the texts of every panel again in the new language, so the
+## world speaks the same language as the screen of the login.
+func _on_locale_changed(_locale: String) -> void:
+	_refresh_interface_texts()
+
+
+## Reads the texts of the interface in the language of the player.
+##
+## The panels of the interface are built once, so their texts are read again
+## when the language of the interface changes.
+func _refresh_interface_texts() -> void:
+	hint_label.text = tr("controls_hint")
+	hint_panels_label.text = tr("controls_hint_panels")
+	for panel: Control in _interface_panels():
+		if panel.has_method("refresh_texts"):
+			panel.call("refresh_texts")
+	if hud != null and hud.has_method("refresh_texts"):
+		hud.call("refresh_texts")
+	if quest_log_panel != null and quest_log_panel.has_method("refresh_texts"):
+		quest_log_panel.call("refresh_texts")
+	if _entity_views != null and _entity_views.has_method("refresh_texts"):
+		_entity_views.call("refresh_texts")
 
 
 ## Connects the client to the server.

@@ -82,6 +82,7 @@ const NpcGreetingTrackerTest: GDScript = preload(
 const AccountSessionServiceTest: GDScript = preload(
 	"res://tests/unit/account_session_service_test.gd"
 )
+const LocaleServiceTest: GDScript = preload("res://tests/unit/locale_service_test.gd")
 
 
 func _initialize() -> void:
@@ -227,6 +228,9 @@ func _initialize() -> void:
 		quit(1)
 		return
 	if not AccountSessionServiceTest.new().run():
+		quit(1)
+		return
+	if not LocaleServiceTest.new().run():
 		quit(1)
 		return
 	print("UNIT_TESTS_OK")

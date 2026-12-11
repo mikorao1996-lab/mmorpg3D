@@ -29,6 +29,7 @@ const MemoryAccountRepositoryType: GDScript = preload(
 const MemoryLoginAccountRepositoryType: GDScript = preload(
 	"res://server/db/memory_login_account_repository.gd"
 )
+const LocaleServiceType: GDScript = preload("res://client/scripts/locale_service.gd")
 
 const PORT: int = 7803
 const LOGIN: String = "the_player"
@@ -110,6 +111,11 @@ func _run() -> void:
 		func() -> bool: return bool(login_screen.call("is_ready_for_request"))
 	):
 		_fail("The client did not reach the server")
+		return
+
+	# The list of the languages shows the language of the interface, and the
+	# choice of another language reads the texts of the screen again.
+	if not await _check_language_switch(login_screen):
 		return
 
 	# The registration opens the screen of the characters.
@@ -202,6 +208,57 @@ func _run() -> void:
 	_cleanup_identity_file()
 	print("ACCOUNT_UI_LOOPBACK_OK")
 	get_tree().quit(0)
+
+
+## Checks the list of the languages of the screen of the login.
+##
+## The list must show the language of the interface, and the choice of another
+## language must read the texts of the screen in that language. The language of
+## the interface is restored before the scenario goes on.
+func _check_language_switch(login_screen: Control) -> bool:
+	var option: OptionButton = login_screen.get_node_or_null(
+		"LoginRoot/LoginPanel/PanelRoot/LanguageRow/LanguageOption"
+	)
+	if option == null:
+		_fail("The screen of the login has no list of languages")
+		return false
+	var current_index: int = LocaleServiceType.current_language_index()
+	if option.selected != current_index:
+		_fail("The list of languages does not show the language of the interface")
+		return false
+	var title_label: Label = login_screen.get_node_or_null(
+		"LoginRoot/LoginPanel/PanelRoot/TitleLabel"
+	)
+	if title_label == null:
+		_fail("The screen of the login has no title")
+		return false
+	var first_title: String = title_label.text
+	if first_title != tr("account_login_title"):
+		_fail("The title of the screen is not in the language of the interface")
+		return false
+
+	var other_index: int = 0 if current_index != 0 else 1
+	login_screen.call("select_language", other_index)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var other_title: String = title_label.text
+	if other_title == first_title:
+		_fail("The screen did not change its language")
+		return false
+	if other_title != tr("account_login_title"):
+		_fail("The screen was not read in the chosen language")
+		return false
+	if option.selected != other_index:
+		_fail("The list of languages did not keep the chosen language")
+		return false
+
+	login_screen.call("select_language", current_index)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if title_label.text != first_title:
+		_fail("The screen did not come back to the language of the interface")
+		return false
+	return true
 
 
 ## Builds the client scene of the scenario.

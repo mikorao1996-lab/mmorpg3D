@@ -14,6 +14,12 @@ extends Node
 ## the player, so he can come back to it without typing the password again.
 
 signal world_entry_ready(character_id: String, character_name: String)
+## The player changed the language of the interface.
+##
+## The signal tells the client that the texts of the world must be read again
+## in the new language, so every part of the interface speaks the same
+## language as the screen of the login.
+signal locale_changed(locale: String)
 
 var _client_net = null
 var _login_screen = null
@@ -295,12 +301,18 @@ func _on_disconnected() -> void:
 
 
 ## The player changed the language of the interface.
+##
+## The flow sets the language of the client and reads the texts of the screens
+## of the account again. The rest of the interface is told about the change
+## with the signal, so the world follows the language of the screen of the
+## login as well.
 func _on_language_changed(locale: String) -> void:
 	TranslationServer.set_locale(locale)
 	if _login_screen != null and _login_screen.has_method("refresh_texts"):
 		_login_screen.call("refresh_texts")
 	if _select_screen != null and _select_screen.has_method("refresh_texts"):
 		_select_screen.call("refresh_texts")
+	locale_changed.emit(locale)
 
 
 ## Keeps the character of the player and opens the world with it.
