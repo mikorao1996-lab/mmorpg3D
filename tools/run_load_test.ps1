@@ -8,7 +8,7 @@ tools/run_server.ps1, starts a number of headless bots against it, and
 collects the numbers of the run.
 
 Every bot is a Godot process with the production client net layer inside, so
-a bot speaks the protocol of version 11 to the server exactly like the
+a bot speaks the protocol of version 13 to the server exactly like the
 windowed client does: the key exchange of X25519, the password of the
 character, the world snapshots of the zone, and the simple actions of a
 player. Every bot keeps its identity in its own directory of user://, so the
@@ -81,6 +81,11 @@ The time a bot waits for its new session before it gives up. The default is
 The time between the loss of the connection and the new connection of a bot.
 The default is 0.5 seconds.
 
+.PARAMETER RecomputeOnly
+Rebuilds the summary of a run that is already on disk, without a new load.
+The parameter is used with -OutputDirectory of a finished run, so the numbers
+of the summary can be recalculated after the logs of the run are read again.
+
 .EXAMPLE
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/run_load_test.ps1 -BotCount 50
 #>
@@ -100,7 +105,8 @@ param(
     [int]$ReconnectBotCount = 0,
     [int]$ReconnectAtSeconds = -1,
     [int]$ReconnectTimeoutSeconds = 60,
-    [double]$ReconnectDelaySeconds = 0.5
+    [double]$ReconnectDelaySeconds = 0.5,
+    [switch]$RecomputeOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -247,15 +253,33 @@ if ($reconnectStride -gt 0) {
 Write-Host "Godot:  $godotExecutable"
 Write-Host "Output: $OutputDirectory"
 
+# The recompute mode rebuilds the summary of a run that is already on disk.
+# The load of the run is not repeated, so the numbers of the summary can be
+# corrected after the logs of the run are read again.
+if ($RecomputeOnly) {
+    $previousSummaryPath = Join-Path $OutputDirectory "summary.json"
+    if (-not (Test-Path $previousSummaryPath)) {
+        throw "The summary $previousSummaryPath does not exist, so there is nothing to recompute."
+    }
+    $previousSummary = Get-Content $previousSummaryPath -Raw | ConvertFrom-Json
+    $runId = [string]$previousSummary.run_id
+    $botLaunchTimes = @([datetimeoffset]::Parse([string]$previousSummary.started_at))
+    $loginSeconds = [double]$previousSummary.login_seconds
+    $loadStart = $botLaunchTimes[0]
+    $serverStartTime = $botLaunchTimes[0]
+    Write-Host "Recompute: the summary of the run $runId is rebuilt from the files of the run"
+}
+
 # The server is started through the script of the project, so the run uses
 # the same start path as a manual run.
+try {
+if (-not $RecomputeOnly) {
 $serverArguments = @(
     "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $serverScript,
     "-Port", "$Port", "-DatabaseMode", $DatabaseMode,
     "-CryptoMode", $CryptoMode,
     "-GodotPath", $godotExecutable, "-LogPath", $serverLog
 )
-try {
 $serverProcess = Start-Process -FilePath "powershell" -ArgumentList $serverArguments -PassThru -WindowStyle Hidden -RedirectStandardOutput $serverStdout -RedirectStandardError (Join-Path $OutputDirectory "server_stderr.log")
 
 # The engine is a child of the PowerShell process of the script, so the
@@ -397,6 +421,7 @@ while ($true) {
     Start-Sleep -Seconds 1
 }
 Write-Host "Load:   finished"
+}
 
 # The reports of the bots are the source of the numbers of the run.
 $reports = @()
@@ -610,7 +635,7 @@ $reconnectFailed = $reconnectReports.Count - $reconnectSucceeded.Count
 $releasesByCharacter = @{}
 $releaseMatches = [regex]::Matches(
     $serverLogContent,
-    "Session release: character=(S+) peer=d+ reason=(S+) at_unix=([d.]+)"
+    "Session release: character=(\S+) peer=\d+ reason=(\S+) at_unix=([\d\.]+)"
 )
 foreach ($releaseMatch in $releaseMatches) {
     $releasedCharacter = $releaseMatch.Groups[1].Value

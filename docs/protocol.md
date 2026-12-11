@@ -2,7 +2,7 @@
 
 ## Bootstrap protocol constants
 
-- Protocol version: `12`
+- Protocol version: `13`
 - Snapshot channel: `0`, unreliable.
 - Event channel: `1`, reliable.
 - Maximum packet size: `65536` bytes.
@@ -16,7 +16,7 @@
 - Default server port: `7788`.
 - Maximum requests: `20` per peer in a one-second rate window.
 - Unauthenticated handshake timeout: `10` seconds of idle time.
-- Client keepalive interval: `2` seconds.
+- Client keepalive interval: `1` second.
 
 The channel IDs above are protocol channel IDs. Godot's `ENetMultiplayerPeer`
 reserves two underlying ENet channels, so direct `ENetPacketPeer.send()` calls
@@ -76,16 +76,21 @@ Opcodes:
 - `36`: `CHARACTER_SELECT_RESULT`
 - `37`: `CHARACTER_CREATE`
 - `38`: `CHARACTER_CREATE_RESULT`
+- `39`: `LOGOUT`
+- `40`: `PING`
+- `41`: `PONG`
 
 Channel `0` is for unreliable snapshots. Channel `1` is reliable events.
 
-The client sends a `KEEPALIVE` on a fixed interval of `2` seconds
+The client sends a `KEEPALIVE` on a fixed interval of `1` second
 (`KEEPALIVE_INTERVAL_SECONDS` in `shared/protocol/protocol_constants.gd`), as
 long as the connection is up. The server answers every keepalive of an
 authenticated peer with a `KEEPALIVE_ACK` and counts it, so a live connection
 can be told apart from a connection that died. The interval stays inside the
 timeout of the transport and far below the limit of `20` requests per second,
-so a keepalive is never dropped.
+so a keepalive is never dropped. The heartbeat of the protocol is the first of
+the three levels of the detection of a lost connection; the other two levels
+are described in the section about the liveness of a session.
 
 `MOVE_INPUT` payloads contain a `direction` Vector2; the server validates its
 magnitude and applies it during the fixed simulation step. `WORLD_SNAPSHOT`
@@ -197,6 +202,57 @@ player with `[quest_id, status, progress, objective_count, name_key,
 objective_type, objective_target]` entries. Quest progress is server
 authoritative: mob defeats, item pickups, and NPC conversations are counted on
 the server, and a quest can be handed in only once.
+
+## The liveness of a session (v13)
+
+Protocol version `13` shortens the detection of a lost connection. Before
+this version the server released a character only when the transport of the
+session timed out, so a client that lost its connection without a goodbye
+kept its character for the whole timeout of the transport.
+
+The version carries three opcodes and three levels of the detection:
+
+- `39`: `LOGOUT` — the goodbye of a client, sent reliably before it closes
+  the connection.
+- `40`: `PING` — the question of the server whether a client is still there.
+- `41`: `PONG` — the answer of a client to the question of the server.
+
+### The three levels
+
+1. **The heartbeat.** The client sends a `KEEPALIVE` every second, so the
+   server knows that a client is gone after a missed keepalive.
+2. **The question of the server.** A session that stays quiet for
+   `1.5` seconds (`SILENCE_SECONDS` in `server/net/session_liveness.gd`) is
+   asked with a `PING`. The server waits `1.2` seconds
+   (`ANSWER_TIMEOUT_SECONDS`) for the `PONG`. Only a session that does not
+   answer is released, so a character is never released while its client is
+   alive: two sessions never hold the same character at the same time, and
+   the refusal `character_in_use` stays correct.
+3. **The goodbye.** A client that leaves on purpose sends a `LOGOUT` before
+   it closes the connection, so the server stores the progress of the
+   character and releases it at once.
+
+The goodbye is a reliable packet, and ENet delivers a reliable packet to the
+application only after the round trip of the confirmation. The client
+therefore keeps the connection open for twelve frames after the goodbye, so
+the packet reaches the server before the socket closes.
+
+The server releases the session of a peer that is gone and waits for the
+packets that are already in its queue, so a goodbye that arrives in the same
+moment as the signal of the transport is not lost.
+
+### The log of the release
+
+Every release of a character is written into the log of the server:
+
+```
+Session release: character=<uuid> peer=<id> reason=<reason> at_unix=<seconds> silence_s=<seconds>
+```
+
+The reasons are `logout` (the client said goodbye), `no_answer` (the client
+did not answer the question of the server), and `transport` (the transport of
+the session reported the loss of the connection). The field `silence_s` holds
+the time the session was quiet before the release.
 
 ## Currency and trading
 
