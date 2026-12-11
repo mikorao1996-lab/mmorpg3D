@@ -2,7 +2,7 @@
 
 ## Bootstrap protocol constants
 
-- Protocol version: `11`
+- Protocol version: `12`
 - Snapshot channel: `0`, unreliable.
 - Event channel: `1`, reliable.
 - Maximum packet size: `65536` bytes.
@@ -10,9 +10,12 @@
 - Parts of a protected packet: nonce `16`, iv `16`, mac `32` bytes.
 - Replay window of the protected channel: `64` sequence numbers.
 - Maximum length of a password: `128` characters.
+- Maximum length of a login: `32` characters.
+- Minimum length of a password of an account: `4` characters.
+- Maximum length of the name of a character: `32` characters.
 - Default server port: `7788`.
 - Maximum requests: `20` per peer in a one-second rate window.
-- Unauthenticated handshake timeout: `10` seconds.
+- Unauthenticated handshake timeout: `10` seconds of idle time.
 - Client keepalive interval: `2` seconds.
 
 The channel IDs above are protocol channel IDs. Godot's `ENetMultiplayerPeer`
@@ -65,6 +68,14 @@ Opcodes:
 - `28`: `KEY_EXCHANGE_RESULT`
 - `29`: `PASSWORD_CHANGE`
 - `30`: `PASSWORD_CHANGE_RESULT`
+- `31`: `ACCOUNT_REGISTER`
+- `32`: `ACCOUNT_REGISTER_RESULT`
+- `33`: `ACCOUNT_LOGIN`
+- `34`: `ACCOUNT_LOGIN_RESULT`
+- `35`: `CHARACTER_SELECT`
+- `36`: `CHARACTER_SELECT_RESULT`
+- `37`: `CHARACTER_CREATE`
+- `38`: `CHARACTER_CREATE_RESULT`
 
 Channel `0` is for unreliable snapshots. Channel `1` is reliable events.
 
@@ -252,6 +263,80 @@ travel inside the protected channel and cannot be read on the wire. The
 identity protects a character against another client, and the channel
 protects it against an attacker in the middle of the connection.
 
+## Accounts and characters (v12)
+
+Protocol version `12` adds the phase of the account: a player signs in with
+a login and a password, picks a character of that login, and only then
+walks into the world. Every message of the phase travels inside the
+protected channel of version `11`, so the password of the player is not
+readable on the wire.
+
+### New opcodes
+
+- `31`: `ACCOUNT_REGISTER` — client → server.
+- `32`: `ACCOUNT_REGISTER_RESULT` — server → client.
+- `33`: `ACCOUNT_LOGIN` — client → server.
+- `34`: `ACCOUNT_LOGIN_RESULT` — server → client.
+- `35`: `CHARACTER_SELECT` — client → server.
+- `36`: `CHARACTER_SELECT_RESULT` — server → client.
+- `37`: `CHARACTER_CREATE` — client → server.
+- `38`: `CHARACTER_CREATE_RESULT` — server → client.
+
+### The flow of the phase
+
+```
+C → S  ACCOUNT_REGISTER        { login, password }
+S → C  ACCOUNT_REGISTER_RESULT { accepted, reason, login }
+C → S  ACCOUNT_LOGIN           { login, password }
+S → C  ACCOUNT_LOGIN_RESULT    { accepted, reason, login, characters }
+C → S  CHARACTER_SELECT        { character_id, character_token }
+S → C  CHARACTER_SELECT_RESULT { accepted, reason, character_id,
+                                 character_token, character_name, player_id }
+C → S  CHARACTER_CREATE        { character_name }
+S → C  CHARACTER_CREATE_RESULT { accepted, reason, character_id,
+                                 character_token, character_name, player_id }
+```
+
+Every entry of the list of `characters` carries `character_id`,
+`character_name`, `level`, `zone_id`, and `class_id`, so the screen of the
+client shows the characters of a login without asking the server again.
+
+The server refuses a registration of a login that exists with `login_taken`,
+a login it does not know with `unknown_login`, and a wrong password with
+`password_mismatch`. The refusals of a character are `unknown_character`,
+`not_your_character`, and `identity_mismatch`. The hash of a password costs
+about two seconds of arithmetic, so the server runs it in a thread of its
+pool and answers when the thread is done.
+
+### The tables of the accounts
+
+The logins live in the table `account_logins`: `login`, `password_hash`,
+`password_salt`, `password_algo`, `created_at`, `rotated_at`, and
+`revoked_at`. The table never holds the password itself. The table
+`account_characters` links a login with the characters it owns: `login` and
+`character_id`.
+
+The table `accounts` of version `11` stays as it is: it holds the password
+of a single character, and the characters that were created before the
+accounts existed keep their row there.
+
+### The return to the character
+
+A client that came back keeps the identifier of the character, its secret,
+and the login of the player in `user://character_identity.json`, so it can
+come back to the character without the password of the account. It sends the
+pair in `CHARACTER_SELECT`. The server checks that the login owns the
+character when the client signed in with the password, and it checks the
+secret of the character itself otherwise. The secret of a character is new
+for every session, so a secret that was captured earlier is of no use.
+
+### The timeout of the phase
+
+The timeout of the handshake of a session counts the idle time of the
+session as soon as the protected channel is open. A client that waits on
+the screen of the login keeps its connection alive with the keepalives of
+the channel, and the server answers every keepalive of such a session with
+a `KEEPALIVE_ACK`.
 ## Chat and parties
 
 The handshake of protocol version 11 carries an optional `name` next to the

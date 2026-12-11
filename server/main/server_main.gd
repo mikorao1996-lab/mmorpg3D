@@ -7,6 +7,7 @@ const ProtocolConstantsType: GDScript = preload("res://shared/protocol/protocol_
 const CharacterStorageType: GDScript = preload("res://server/db/character_storage.gd")
 const ConnectionOptionsType: GDScript = preload("res://shared/net/connection_options.gd")
 const CharacterSessionServiceType: GDScript = preload("res://server/systems/character_session_service.gd")
+const AccountSessionServiceType: GDScript = preload("res://server/systems/account_session_service.gd")
 const CryptoBackendType: GDScript = preload("res://server/crypto/crypto_backend.gd")
 
 var server_listener: RefCounted
@@ -14,6 +15,7 @@ var server_world: RefCounted
 var database_connection: RefCounted
 var crypto_pool: RefCounted = null
 var character_service: RefCounted
+var account_service: RefCounted
 var game_data_registry: Dictionary = {}
 var _character_ids: Dictionary = {}
 var _autosave_accumulator: float = 0.0
@@ -81,6 +83,13 @@ func _ready() -> void:
 		simulation_config.get("character_autosave_interval_seconds", 30.0)
 	)
 	server_listener.set_character_service(character_service)
+	# The logins of the players own the characters they may open, so the
+	# screen of the client can ask the server for the characters of a login.
+	account_service = AccountSessionServiceType.new(
+		storage_result.get("login_repository", null),
+		character_service,
+	)
+	server_listener.set_account_service(account_service)
 	# The pool of the threads does the heavy arithmetic of the handshake, so
 	# the main thread of the server keeps reading the packets of the clients.
 	crypto_pool = load("res://server/net/crypto_worker_pool.gd").new()

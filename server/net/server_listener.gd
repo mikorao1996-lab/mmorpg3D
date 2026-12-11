@@ -38,11 +38,21 @@ const CryptoJobsType: GDScript = preload("res://server/crypto/crypto_jobs.gd")
 const JOB_KEY_EXCHANGE: String = "key_exchange"
 const JOB_AUTHENTICATE: String = "authenticate"
 const JOB_PASSWORD_CHANGE: String = "password_change"
+const JOB_ACCOUNT: String = "account"
+
+## The actions of a job of an account.
+const ACCOUNT_ACTION_REGISTER: String = "register"
+const ACCOUNT_ACTION_LOGIN: String = "login"
 
 var peer: ENetMultiplayerPeer
 var sessions: Dictionary = {}
 var started: bool = false
 var character_service: RefCounted = null
+## The service of the logins of the players.
+##
+## The service is empty when the server runs without a database of the
+## logins, and then the screen of the client cannot log a player in.
+var account_service: RefCounted = null
 ## The long term key pair of the server.
 ##
 ## The key belongs to the identity of the server, so every client that
@@ -70,6 +80,16 @@ func set_character_service(service: RefCounted) -> void:
 		character_service.call("set_crypto_pool", _crypto_pool)
 
 
+## Sets the service that owns the logins of the players.
+##
+## The service of the characters opens the characters, and the service of the
+## accounts owns the logins and the list of the characters of a login.
+func set_account_service(service: RefCounted) -> void:
+	account_service = service
+	if _crypto_pool != null and account_service != null:
+		account_service.call("set_crypto_pool", _crypto_pool)
+
+
 ## Sets the pool of the threads that do the heavy arithmetic of the
 ## handshake.
 ##
@@ -80,6 +100,8 @@ func set_crypto_pool(pool: RefCounted) -> void:
 	_crypto_pool = pool
 	if character_service != null:
 		character_service.call("set_crypto_pool", pool)
+	if account_service != null:
+		account_service.call("set_crypto_pool", pool)
 
 
 func start(port: int = ProtocolConstantsType.SERVER_PORT) -> bool:
@@ -138,6 +160,8 @@ func handle_packet(peer_id: int, channel: int, packet: PackedByteArray) -> void:
 	if not session.accept_packet(Time.get_ticks_msec()):
 		push_warning("Rate limit exceeded for peer %d" % peer_id)
 		return
+	# The session got a packet, so it is alive.
+	session.touch_activity(Time.get_ticks_msec())
 
 	var envelope: Dictionary = {}
 	if session.secure_ready:
@@ -170,11 +194,14 @@ func handle_packet(peer_id: int, channel: int, packet: PackedByteArray) -> void:
 	elif opcode == ProtocolConstantsType.OPCODE_HELLO:
 		handle_hello(session, peer_id, payload)
 	elif opcode == ProtocolConstantsType.OPCODE_KEEPALIVE:
-		if session.authenticated:
+		if session.secure_ready:
+			# The keepalive is allowed as soon as the protected channel is
+			# open: the client waits on the screen of the login before it
+			# enters the world, and the session has to stay alive.
 			session.keepalives_received += 1
 			session.send(ProtocolConstantsType.OPCODE_KEEPALIVE_ACK)
 		else:
-			push_warning("Keepalive before authentication from peer %d" % peer_id)
+			push_warning("Keepalive before the protected channel from peer %d" % peer_id)
 	elif opcode == ProtocolConstantsType.OPCODE_MOVE_INPUT:
 		handle_movement_intent(session, peer_id, payload)
 	elif opcode == ProtocolConstantsType.OPCODE_ZONE_TRANSFER:
@@ -199,6 +226,14 @@ func handle_packet(peer_id: int, channel: int, packet: PackedByteArray) -> void:
 		handle_party_request(session, peer_id, payload)
 	elif opcode == ProtocolConstantsType.OPCODE_PASSWORD_CHANGE:
 		handle_password_change(session, peer_id, payload)
+	elif opcode == ProtocolConstantsType.OPCODE_ACCOUNT_REGISTER:
+		handle_account_register(session, peer_id, payload)
+	elif opcode == ProtocolConstantsType.OPCODE_ACCOUNT_LOGIN:
+		handle_account_login(session, peer_id, payload)
+	elif opcode == ProtocolConstantsType.OPCODE_CHARACTER_SELECT:
+		handle_character_select(session, peer_id, payload)
+	elif opcode == ProtocolConstantsType.OPCODE_CHARACTER_CREATE:
+		handle_character_create(session, peer_id, payload)
 	else:
 		push_warning("Unknown opcode %d from peer %d" % [opcode, peer_id])
 
@@ -391,36 +426,22 @@ func _finish_hello(
 		return
 
 	var character_id: String = str(authentication.get("character_id", ""))
+	var character_name: String = str(authentication.get("character_name", requested_name))
 	# A client that authenticates a second time with the same identity owns
 	# the session already, so the claim of the session is no conflict. The
 	# second handshake is the setup of the password of the character.
-	if not character_service.call("is_session_owner", character_id, peer_id):
-		var claim_result: Dictionary = character_service.call(
-			"claim_session",
-			character_id,
-			peer_id,
-		)
-		if not bool(claim_result.get("ok", false)):
-			var claim_reason: String = str(claim_result.get("reason", "character_in_use"))
-			session.send(ProtocolConstantsType.OPCODE_HELLO_REJECTED, {"reason": claim_reason})
-			push_warning("Rejected handshake of peer %d: %s" % [peer_id, claim_reason])
-			return
-
-	session.authenticated = true
-	session.character_id = character_id
-	var character_name: String = str(authentication.get("character_name", requested_name))
-	if not character_name.is_empty():
-		session.player_name = character_name
-	PROJECT_LOGGER.log_info(
-		"Peer %d authenticated as %s (character %s)"
-		% [peer_id, session.player_name, character_id]
-	)
-	player_named.emit(peer_id, session.player_name)
-	player_authorized.emit(
+	var opened: Dictionary = _open_character_session(
+		session,
 		peer_id,
 		character_id,
+		character_name,
 		authentication.get("state", {}),
 	)
+	if not bool(opened.get("ok", false)):
+		var claim_reason: String = str(opened.get("reason", "character_in_use"))
+		session.send(ProtocolConstantsType.OPCODE_HELLO_REJECTED, {"reason": claim_reason})
+		push_warning("Rejected handshake of peer %d: %s" % [peer_id, claim_reason])
+		return
 	_send_hello_accepted(
 		session,
 		peer_id,
@@ -764,6 +785,297 @@ func handle_password_change(session: RefCounted, peer_id: int, payload: Dictiona
 		},
 	)
 
+
+## Handles the registration of a login.
+##
+## The request carries the name of the login and the password of it. The
+## password is hashed in a thread of the pool, so the main thread of the
+## server keeps reading the packets of the clients.
+func handle_account_register(session: RefCounted, peer_id: int, payload: Dictionary) -> void:
+	if account_service == null:
+		session.send(
+			ProtocolConstantsType.OPCODE_ACCOUNT_REGISTER_RESULT,
+			{"accepted": false, "reason": "accounts_unavailable"},
+		)
+		return
+	var login_value: Variant = payload.get("login", "")
+	var password_value: Variant = payload.get("password", "")
+	if not login_value is String or not password_value is String:
+		session.send(
+			ProtocolConstantsType.OPCODE_ACCOUNT_REGISTER_RESULT,
+			{"accepted": false, "reason": "invalid_login"},
+		)
+		return
+	var started: Dictionary = account_service.call(
+		"register_async",
+		str(login_value),
+		str(password_value),
+	)
+	if bool(started.get("pending", false)):
+		var job_id: int = int(started.get("job_id", -1))
+		_pending_jobs[job_id] = {
+			"peer_id": peer_id,
+			"kind": JOB_ACCOUNT,
+			"action": ACCOUNT_ACTION_REGISTER,
+		}
+		return
+	_send_account_register_result(session, peer_id, started.get("result", {}))
+
+
+## Handles the login of a player.
+##
+## The request carries the name of the login and the password of it. The
+## answer carries the characters of the login, so the client can show them
+## without asking again.
+func handle_account_login(session: RefCounted, peer_id: int, payload: Dictionary) -> void:
+	if account_service == null:
+		session.send(
+			ProtocolConstantsType.OPCODE_ACCOUNT_LOGIN_RESULT,
+			{"accepted": false, "reason": "accounts_unavailable", "characters": []},
+		)
+		return
+	var login_value: Variant = payload.get("login", "")
+	var password_value: Variant = payload.get("password", "")
+	if not login_value is String or not password_value is String:
+		session.send(
+			ProtocolConstantsType.OPCODE_ACCOUNT_LOGIN_RESULT,
+			{"accepted": false, "reason": "invalid_login", "characters": []},
+		)
+		return
+	var started: Dictionary = account_service.call(
+		"login_async",
+		str(login_value),
+		str(password_value),
+	)
+	if bool(started.get("pending", false)):
+		var job_id: int = int(started.get("job_id", -1))
+		_pending_jobs[job_id] = {
+			"peer_id": peer_id,
+			"kind": JOB_ACCOUNT,
+			"action": ACCOUNT_ACTION_LOGIN,
+		}
+		return
+	_send_account_login_result(session, peer_id, started.get("result", {}))
+
+
+## Handles the choice of a character.
+##
+## The request carries the identifier of the character and, for a client
+## that knows only the secret of a character, the secret itself. A client
+## that logged in with its password may pick any character of its login.
+func handle_character_select(session: RefCounted, peer_id: int, payload: Dictionary) -> void:
+	if account_service == null:
+		session.send(
+			ProtocolConstantsType.OPCODE_CHARACTER_SELECT_RESULT,
+			{"accepted": false, "reason": "accounts_unavailable"},
+		)
+		return
+	var character_id_value: Variant = payload.get("character_id", "")
+	var character_token_value: Variant = payload.get("character_token", "")
+	if not character_id_value is String or not character_token_value is String:
+		session.send(
+			ProtocolConstantsType.OPCODE_CHARACTER_SELECT_RESULT,
+			{"accepted": false, "reason": "invalid_identity"},
+		)
+		return
+	var result: Dictionary = account_service.call(
+		"select_character",
+		str(character_id_value),
+		str(character_token_value),
+		str(session.account_login),
+	)
+	if not bool(result.get("ok", false)):
+		session.send(
+			ProtocolConstantsType.OPCODE_CHARACTER_SELECT_RESULT,
+			{"accepted": false, "reason": str(result.get("reason", "identity_error"))},
+		)
+		push_warning(
+			"Rejected the choice of a character by peer %d: %s"
+			% [peer_id, str(result.get("reason", "identity_error"))]
+		)
+		return
+	var character_id: String = str(result.get("character_id", ""))
+	var character_name: String = str(result.get("character_name", ""))
+	var opened: Dictionary = _open_character_session(
+		session,
+		peer_id,
+		character_id,
+		character_name,
+		result.get("state", {}),
+	)
+	if not bool(opened.get("ok", false)):
+		session.send(
+			ProtocolConstantsType.OPCODE_CHARACTER_SELECT_RESULT,
+			{"accepted": false, "reason": str(opened.get("reason", "character_in_use"))},
+		)
+		return
+	session.send(
+		ProtocolConstantsType.OPCODE_CHARACTER_SELECT_RESULT,
+		{
+			"accepted": true,
+			"reason": "",
+			"player_id": peer_id,
+			"character_id": character_id,
+			"character_token": str(result.get("character_token", "")),
+			"character_name": character_name,
+		},
+	)
+
+
+## Handles the creation of a character.
+##
+## The request carries the name of the new character. The character belongs
+## to the login of the session, so it shows up in the list of the player.
+func handle_character_create(session: RefCounted, peer_id: int, payload: Dictionary) -> void:
+	if account_service == null:
+		session.send(
+			ProtocolConstantsType.OPCODE_CHARACTER_CREATE_RESULT,
+			{"accepted": false, "reason": "accounts_unavailable"},
+		)
+		return
+	var character_name_value: Variant = payload.get("character_name", "")
+	if not character_name_value is String:
+		session.send(
+			ProtocolConstantsType.OPCODE_CHARACTER_CREATE_RESULT,
+			{"accepted": false, "reason": "invalid_character_name"},
+		)
+		return
+	if str(session.account_login).strip_edges().is_empty():
+		# A character belongs to a login, so the player has to be logged in
+		# before a character can be created.
+		session.send(
+			ProtocolConstantsType.OPCODE_CHARACTER_CREATE_RESULT,
+			{"accepted": false, "reason": "account_required"},
+		)
+		return
+	var result: Dictionary = account_service.call(
+		"create_character",
+		str(session.account_login),
+		str(character_name_value),
+	)
+	if not bool(result.get("ok", false)):
+		session.send(
+			ProtocolConstantsType.OPCODE_CHARACTER_CREATE_RESULT,
+			{"accepted": false, "reason": str(result.get("reason", "database_error"))},
+		)
+		push_warning(
+			"Rejected the creation of a character by peer %d: %s"
+			% [peer_id, str(result.get("reason", "database_error"))]
+		)
+		return
+	var character_id: String = str(result.get("character_id", ""))
+	var character_name: String = str(result.get("character_name", ""))
+	var opened: Dictionary = _open_character_session(
+		session,
+		peer_id,
+		character_id,
+		character_name,
+		result.get("state", {}),
+	)
+	if not bool(opened.get("ok", false)):
+		session.send(
+			ProtocolConstantsType.OPCODE_CHARACTER_CREATE_RESULT,
+			{"accepted": false, "reason": str(opened.get("reason", "character_in_use"))},
+		)
+		return
+	session.send(
+		ProtocolConstantsType.OPCODE_CHARACTER_CREATE_RESULT,
+		{
+			"accepted": true,
+			"reason": "",
+			"player_id": peer_id,
+			"character_id": character_id,
+			"character_token": str(result.get("character_token", "")),
+			"character_name": character_name,
+		},
+	)
+
+
+## Sends the result of a registration to the client.
+func _send_account_register_result(
+	session: RefCounted,
+	peer_id: int,
+	result: Dictionary,
+) -> void:
+	var accepted: bool = bool(result.get("ok", false))
+	session.send(
+		ProtocolConstantsType.OPCODE_ACCOUNT_REGISTER_RESULT,
+		{
+			"accepted": accepted,
+			"reason": str(result.get("reason", "")),
+			"login": str(result.get("login", "")),
+		},
+	)
+	if accepted:
+		PROJECT_LOGGER.log_info(
+			"Peer %d registered the login %s" % [peer_id, str(result.get("login", ""))]
+		)
+
+
+## Sends the result of a login to the client.
+func _send_account_login_result(
+	session: RefCounted,
+	peer_id: int,
+	result: Dictionary,
+) -> void:
+	var accepted: bool = bool(result.get("ok", false))
+	if accepted:
+		# The session owns the login now, so the client may pick any
+		# character of it.
+		session.account_login = str(result.get("login", ""))
+		session.account_authenticated = true
+	session.send(
+		ProtocolConstantsType.OPCODE_ACCOUNT_LOGIN_RESULT,
+		{
+			"accepted": accepted,
+			"reason": str(result.get("reason", "")),
+			"login": str(result.get("login", "")),
+			"characters": result.get("characters", []),
+		},
+	)
+	if accepted:
+		PROJECT_LOGGER.log_info(
+			"Peer %d logged in as %s" % [peer_id, str(result.get("login", ""))]
+		)
+
+
+## Opens the session of a character and puts the player into the world.
+##
+## The character belongs to one session at a time, so a second client with
+## the same character is refused instead of overwriting the progress of the
+## first one.
+func _open_character_session(
+	session: RefCounted,
+	peer_id: int,
+	character_id: String,
+	character_name: String,
+	state: Dictionary,
+) -> Dictionary:
+	if character_service == null:
+		return {"ok": false, "reason": "characters_unavailable"}
+	if not character_service.call("is_session_owner", character_id, peer_id):
+		var claim_result: Dictionary = character_service.call(
+			"claim_session",
+			character_id,
+			peer_id,
+		)
+		if not bool(claim_result.get("ok", false)):
+			return {
+				"ok": false,
+				"reason": str(claim_result.get("reason", "character_in_use")),
+			}
+	session.authenticated = true
+	session.character_id = character_id
+	if not character_name.is_empty():
+		session.player_name = character_name
+	PROJECT_LOGGER.log_info(
+		"Peer %d authenticated as %s (character %s)"
+		% [peer_id, session.player_name, character_id]
+	)
+	player_named.emit(peer_id, session.player_name)
+	player_authorized.emit(peer_id, character_id, state)
+	return {"ok": true, "reason": ""}
+
 func send_ability_cast_result(peer_id: int, result: Dictionary) -> void:
 	if not sessions.has(peer_id):
 		push_warning("Cannot send ability cast result to missing peer %d" % peer_id)
@@ -931,6 +1243,21 @@ func _poll_crypto_jobs() -> void:
 		var kind: String = str(pending.get("kind", ""))
 		if kind == JOB_KEY_EXCHANGE:
 			_finish_key_exchange(peer_id, worker_result)
+			continue
+		if kind == JOB_ACCOUNT:
+			if not sessions.has(peer_id):
+				continue
+			var account_session: RefCounted = sessions[peer_id]
+			var account_result: Dictionary = account_service.call(
+				"complete_job",
+				job_id,
+				worker_result.get("result", {}),
+			)
+			var account_action: String = str(pending.get("action", ""))
+			if account_action == ACCOUNT_ACTION_REGISTER:
+				_send_account_register_result(account_session, peer_id, account_result)
+			else:
+				_send_account_login_result(account_session, peer_id, account_result)
 			continue
 		if not sessions.has(peer_id):
 			continue

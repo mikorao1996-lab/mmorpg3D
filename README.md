@@ -47,6 +47,37 @@ the mobs stand in the world (`Cave Rat`, `Venom Spider`), the new quest
 giver `Varn` offers the new quests, and the tracker of the quests shows the
 new quest `Venom Ledger` with its progress.
 
+### The sign-in of the player
+
+An ordinary start of the client opens the screen of the sign-in: the player
+writes the name of the account and its password, signs in, or makes an
+account, and the language of the interface is chosen there as well, so the
+texts are read in Russian or in English.
+
+The server owns the accounts: it checks the password, it keeps the hash of
+it in PostgreSQL, and it answers with the characters of the account. The
+screen of the choice of a character shows that list with the level and the
+zone of every character, creates a new character, and opens the world with
+the character that the player picked.
+
+A client that comes back keeps the identifier of the character, its secret,
+and the login of the player in `user://character_identity.json`, so the
+player comes back to the character without typing the password again. The
+path of that file is set with the environment variable
+`MMORPG3D_IDENTITY_PATH`, so a check of the project never touches the
+identity of the player of the machine.
+
+The demo and the checks of the project skip the screen of the sign-in: the
+client opens a session of the world on its own with the argument
+`--auto-login` or with the environment variable `MMORPG3D_AUTO_LOGIN=1`.
+
+The tool `tools/live_login_capture.gd` drives the real screens against a
+live server and saves the pictures of the steps: the screen of the sign-in,
+the refusal of a wrong password, the screen of the characters, the world,
+and the return to the character with the saved secret. The client starts it
+with the argument `--scripted-login`, and the account and the character come
+from `MMORPG3D_LIVE_LOGIN`, `MMORPG3D_LIVE_PASSWORD`, and
+`MMORPG3D_LIVE_CHARACTER`; the pictures land in `MMORPG3D_CAPTURE_DIR`.
 ### The art pipeline
 
 The models of the characters are the work of the project itself: nothing is
@@ -452,6 +483,11 @@ trade price comes from.
 godot --headless --path D:\Dev\mmorpg3D --script tests/unit/run_unit_tests.gd
 ```
 
+The suite holds the check of the service of the accounts
+(`tests/unit/account_session_service_test.gd`): a registration, a sign-in,
+the refusal of a wrong password, the characters of a login, a foreign
+account, a foreign secret, and the rotation of the secret of a character.
+
 ## Network integration check
 
 ```powershell
@@ -531,13 +567,24 @@ database of the machine: the handshake of a registered account, the rejection
 of a wrong password, the rejection of a foreign identity, and the rejection
 of an unprotected or replayed packet.
 
+The thirteenth integration scene walks the account of a player against the
+production client scene: the registration of a login, the refusal of a wrong
+password, the characters of the account, and the return to the character with
+the saved secret.
+
+The fourteenth integration scene checks the screens of the account themselves:
+the screen of the sign-in opens before the characters, the registration opens
+the screen of the characters, the player signs out and comes back, and the
+screens close when the player walks into the world.
+
 The runner starts every scene of the list and stops at the first failure. A
-finished run of the twelve scenes of the project prints twelve tokens
+finished run of the fourteen scenes of the project prints fourteen tokens
 `COMBAT_LOOPBACK_OK`, `CLIENT_UI_LOOPBACK_OK`, `QUEST_LOOPBACK_OK`,
 `NPC_BEHAVIOR_LOOPBACK_OK`, `TRADE_LOOPBACK_OK`, `CHAT_LOOPBACK_OK`,
 `LANDSCAPE_LOOPBACK_OK`, `HUB_CONTENT_LOOPBACK_OK`,
 `PERSISTENCE_LOOPBACK_OK`, `ZONE_CONTENT_LOOPBACK_OK`,
-`KEEPALIVE_LOOPBACK_OK`, and `AUTH_LOOPBACK_OK`.
+`KEEPALIVE_LOOPBACK_OK`, `AUTH_LOOPBACK_OK`, `ACCOUNT_LOGIN_LOOPBACK_OK`,
+and `ACCOUNT_UI_LOOPBACK_OK`.
 
 ## Load test
 

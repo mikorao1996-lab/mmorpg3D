@@ -4,7 +4,7 @@ const ProtocolConstantsType: GDScript = preload("res://shared/protocol/protocol_
 
 
 func run() -> bool:
-	if ProtocolConstantsType.PROTOCOL_VERSION != 11:
+	if ProtocolConstantsType.PROTOCOL_VERSION != 12:
 		push_error("Unexpected protocol version")
 		return false
 	if (
@@ -65,6 +65,24 @@ func run() -> bool:
 	):
 		push_error("The opcodes of the secure channel must differ")
 		return false
+	if (
+		ProtocolConstantsType.OPCODE_ACCOUNT_REGISTER
+		== ProtocolConstantsType.OPCODE_ACCOUNT_REGISTER_RESULT
+		or ProtocolConstantsType.OPCODE_ACCOUNT_LOGIN
+		== ProtocolConstantsType.OPCODE_ACCOUNT_LOGIN_RESULT
+		or ProtocolConstantsType.OPCODE_CHARACTER_SELECT
+		== ProtocolConstantsType.OPCODE_CHARACTER_SELECT_RESULT
+		or ProtocolConstantsType.OPCODE_CHARACTER_CREATE
+		== ProtocolConstantsType.OPCODE_CHARACTER_CREATE_RESULT
+	):
+		push_error("The opcodes of the account must differ")
+		return false
+	if ProtocolConstantsType.MAX_LOGIN_LENGTH <= 0:
+		push_error("The limit of the login must be positive")
+		return false
+	if ProtocolConstantsType.MIN_PASSWORD_LENGTH <= 0:
+		push_error("The shortest password must be positive")
+		return false
 	var new_opcodes: Array[int] = [
 		ProtocolConstantsType.OPCODE_CHAT_SAY_REQUEST,
 		ProtocolConstantsType.OPCODE_CHAT_MESSAGE,
@@ -74,6 +92,14 @@ func run() -> bool:
 		ProtocolConstantsType.OPCODE_KEY_EXCHANGE_RESULT,
 		ProtocolConstantsType.OPCODE_PASSWORD_CHANGE,
 		ProtocolConstantsType.OPCODE_PASSWORD_CHANGE_RESULT,
+		ProtocolConstantsType.OPCODE_ACCOUNT_REGISTER,
+		ProtocolConstantsType.OPCODE_ACCOUNT_REGISTER_RESULT,
+		ProtocolConstantsType.OPCODE_ACCOUNT_LOGIN,
+		ProtocolConstantsType.OPCODE_ACCOUNT_LOGIN_RESULT,
+		ProtocolConstantsType.OPCODE_CHARACTER_SELECT,
+		ProtocolConstantsType.OPCODE_CHARACTER_SELECT_RESULT,
+		ProtocolConstantsType.OPCODE_CHARACTER_CREATE,
+		ProtocolConstantsType.OPCODE_CHARACTER_CREATE_RESULT,
 	]
 	for opcode: int in new_opcodes:
 		for known_opcode: int in [

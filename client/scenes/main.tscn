@@ -9,6 +9,8 @@
 [ext_resource type="Script" path="res://client/scripts/hud_controller.gd" id="6"]
 [ext_resource type="Script" path="res://client/scripts/zone_panel.gd" id="8"]
 [ext_resource type="Script" path="res://client/scripts/quest_log_panel.gd" id="9"]
+[ext_resource type="Script" path="res://client/scripts/login_screen.gd" id="10"]
+[ext_resource type="Script" path="res://client/scripts/character_select_screen.gd" id="11"]
 
 [node name="ClientMain" type="Node3D"]
 script = ExtResource("1")
@@ -123,6 +125,25 @@ offset_right = 300.0
 offset_bottom = 452.0
 visible = false
 script = ExtResource("8")
+
+[node name="AccountCanvas" type="CanvasLayer" parent="."]
+
+[node name="LoginScreen" type="Control" parent="AccountCanvas"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("10")
+
+[node name="CharacterSelectScreen" type="Control" parent="AccountCanvas"]
+visible = false
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("11")
 
 [node name="ChatCanvas" type="CanvasLayer" parent="."]
 
