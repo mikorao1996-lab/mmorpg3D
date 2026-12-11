@@ -127,6 +127,24 @@ var _reconnect_dropped_at_ms: int = 0
 var _reconnect_sent_at_ms: int = 0
 ## The moment the server opened the character again.
 var _reconnect_accepted_at_ms: int = 0
+## The moment the bot sent the key exchange of the new connection.
+var _reconnect_key_exchange_sent_at_ms: int = 0
+## The moment the bot received the answer of the key exchange of the new
+## connection.
+var _reconnect_key_exchange_result_at_ms: int = 0
+## The moment the first snapshot of the world of the new session arrived.
+var _reconnect_snapshot_at_ms: int = 0
+## The moment of the loss of the connection in the UNIX time.
+##
+## The moment of the UNIX time belongs to the clock of the machine, so the
+## log of the server and the report of the bot can be compared with each
+## other: the delay between the loss of the connection and the release of
+## the character belongs to the server.
+var _reconnect_dropped_at_unix: float = 0.0
+## The moment of the accepted handshake of the new session in the UNIX time.
+var _reconnect_accepted_at_unix: float = 0.0
+## The moment of the first snapshot of the new session in the UNIX time.
+var _reconnect_snapshot_at_unix: float = 0.0
 ## The number of the refusals the server gave to the new handshake.
 var _reconnect_rejections: int = 0
 ## The reason of the last refusal of the server.
@@ -281,6 +299,7 @@ func _reconnect_signal_exists() -> bool:
 func _begin_reconnect() -> void:
 	_reconnect_phase = "dropped"
 	_reconnect_dropped_at_ms = Time.get_ticks_msec()
+	_reconnect_dropped_at_unix = Time.get_unix_time_from_system()
 	_state_before = _capture_state()
 	var identity: RefCounted = _net.character_identity
 	if identity != null:
@@ -578,6 +597,9 @@ func _on_world_snapshot(snapshot: Dictionary) -> void:
 	_last_snapshot = snapshot
 	if _reconnect_accepted_at_ms > 0 and _reconnect_phase == "waiting":
 		_snapshot_after_reconnect = true
+		if _reconnect_snapshot_at_ms == 0:
+			_reconnect_snapshot_at_ms = Time.get_ticks_msec()
+			_reconnect_snapshot_at_unix = Time.get_unix_time_from_system()
 
 
 ## Remembers that the bot is in the world.
@@ -637,6 +659,11 @@ func _on_hello_accepted(_protocol: int, player_id: int) -> void:
 	# The second handshake is the one of the reconnect: the server opened the
 	# character of the bot again.
 	_reconnect_accepted_at_ms = Time.get_ticks_msec()
+	_reconnect_accepted_at_unix = Time.get_unix_time_from_system()
+	# The key exchange of the new session belongs to the reconnect, so the
+	# stages of the reconnect are measured with the moments of it.
+	_reconnect_key_exchange_sent_at_ms = _net.last_key_exchange_sent_at_ms
+	_reconnect_key_exchange_result_at_ms = _net.last_key_exchange_result_at_ms
 
 
 ## Counts the answer of an attack.
@@ -782,6 +809,20 @@ func build_report() -> Dictionary:
 		"reconnect_connect_ms": _reconnect_sent_at_ms - _reconnect_dropped_at_ms \
 			if _reconnect_sent_at_ms > 0 else -1,
 		"reconnect_rejections": _reconnect_rejections,
+		"reconnect_key_exchange_ms": _reconnect_key_exchange_result_at_ms
+			- _reconnect_dropped_at_ms
+			if _reconnect_key_exchange_result_at_ms > 0 else -1,
+		"reconnect_key_exchange_duration_ms": _reconnect_key_exchange_result_at_ms
+			- _reconnect_key_exchange_sent_at_ms
+			if _reconnect_key_exchange_result_at_ms > 0
+				and _reconnect_key_exchange_sent_at_ms > 0 else -1,
+		"reconnect_handshake_ms": _reconnect_accepted_at_ms - _reconnect_dropped_at_ms
+			if _reconnect_accepted_at_ms > 0 else -1,
+		"reconnect_world_entry_ms": _reconnect_snapshot_at_ms - _reconnect_dropped_at_ms
+			if _reconnect_snapshot_at_ms > 0 else -1,
+		"reconnect_dropped_at_unix": _reconnect_dropped_at_unix,
+		"reconnect_accepted_at_unix": _reconnect_accepted_at_unix,
+		"reconnect_snapshot_at_unix": _reconnect_snapshot_at_unix,
 		"reconnect_rejection_reason": _reconnect_rejection_reason,
 		"reconnect_state_matched": _state_diff.is_empty(),
 		"reconnect_state_diff": _state_diff,

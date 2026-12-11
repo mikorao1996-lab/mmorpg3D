@@ -600,7 +600,11 @@ equips it, then a second client with the same secret is refused with
 `character_in_use` and the secret of the character in the database stays the
 same. A client with a foreign secret is refused with `identity_mismatch`,
 and the client that comes back finds the state of its character character by
-character the same as before the disconnect.
+character the same as before the disconnect. The scene also checks the three
+levels of the detection of the loss of the connection: a live session answers
+the question of the server and keeps its character, a client that says
+goodbye releases its character at once, and a client that does not answer is
+released after the timeout of the question.
 
 The runner starts every scene of the list and stops at the first failure. A
 finished run of the fifteen scenes of the project prints fifteen tokens
@@ -694,7 +698,7 @@ That arithmetic runs in the worker pool of the server
 thread reads the packets of the clients, gives the arithmetic to the threads
 of the pool, and applies the result when it comes back. The repository and
 the scene stay in the main thread, and a thread of the pool never sees
-either of them. The cryptographic parameters, the protocol of version 12, and
+either of them. The cryptographic parameters, the protocol of version 13, and
 the limits of the server are the same as before.
 
 ### The burst without the pause
@@ -760,7 +764,9 @@ The new parameters are `-ReconnectBotCount` (the number of the bots that
 lose their connection, 0 by default, so a run has no reconnect at all),
 `-ReconnectAtSeconds` (the moment of the signal inside the load phase, the
 middle of the phase by default), `-ReconnectTimeoutSeconds` (60), and
-`-ReconnectDelaySeconds` (0.5).
+`-ReconnectDelaySeconds` (0.5). The parameter `-RecomputeOnly` rebuilds the
+summary of a run that is already on disk, without a new load, so the numbers
+of a run can be recalculated after the logs of the run are read again.
 
 Every bot compares the state of its character before the disconnect and after
 the reconnect: the gold, the level, the experience, the inventory, the
@@ -772,26 +778,34 @@ holds the times of its own reconnect.
 
 The run below is against the live PostgreSQL 18.1 of the machine: 50 bots,
 25 of them lost their connection in the middle of the load, on Windows with
-28 logical processors and 16 GB of memory.
+28 logical processors and 16 GB of memory. The second column is the run of
+the same scenario before the fix of the detection of the loss of the
+connection, measured in the same worktree, against the same database, on
+the same machine. The third column is the published base of the project.
 
-| Metric | Value |
-|---|---|
-| Bots | 50 |
-| Bots that dropped the connection | 25 |
-| Bots that came back | **25 (100 %)** |
-| Reconnect, median | 10222 ms |
-| Reconnect, p95 | 10769 ms |
-| Reconnect, worst | 11125 ms |
-| Refusals of the server | 0 |
-| State kept | **25 of 25** |
-| Identity kept | **25 of 25** |
-| Rows per character in the database | 1 |
-| Secret of the client matches the database | 25 of 25 |
-| Server CPU, load phase, mean / peak | 39.7 % / 616.6 % |
-| Server memory, peak | 117.5 MB |
-| Snapshots per bot | 9.54 Hz |
+| Metric | Before | After | Base of the project |
+|---|---|---|---|
+| Bots | 50 | 50 | 50 |
+| Bots that dropped the connection | 25 | 25 | 25 |
+| Bots that came back | 25 (100 %) | **25 (100 %)** | 25 (100 %) |
+| Reconnect, median | 10280 ms | **3998 ms** | 9136 ms |
+| Reconnect, p95 | 10765 ms | **4785 ms** | 9269 ms |
+| Reconnect, worst | 11155 ms | **4904 ms** | 9284 ms |
+| Release of the character by the server, median | 6262 ms | **2601 ms** | — |
+| New connection of the client, median | 510 ms | 514 ms | — |
+| Exchange of the keys, median | 8456 ms | **948 ms** | — |
+| Handshake of the world, median | 10280 ms | **3998 ms** | 559 ms |
+| First snapshot of the world, median | 10341 ms | 4043 ms | — |
+| Refusals of the server (`character_in_use`) | 0 | 71 | 0 |
+| State kept | 25 of 25 | **25 of 25** | 25 of 25 |
+| Identity kept | 25 of 25 | **25 of 25** | 25 of 25 |
+| Handshake of the login, median | 934 ms | 928 ms | 559 ms |
+| Hello, median | 451 ms | 450 ms | 84 ms |
+| Server CPU, load phase, mean / peak | 39.6 % / 620.2 % | 42.7 % / 623.9 % | 31.4 % |
+| Server memory, peak | 118.1 MB | 112 MB | 206.7 MB |
+| Snapshots per bot | 9.54 Hz | 9.79 Hz | — |
 
-The three numbers of the check:
+The four numbers of the check:
 
 - **The return works.** Every bot that lost its connection came back, and
   every one of them came back as the same character: the identifier of the
@@ -805,15 +819,81 @@ The three numbers of the check:
   the loss of the connection is still unnoticed (the median is 5.8 units,
   the maximum is 6.2). The character now stops after 1.5 seconds without
   input, and before that fix the divergence was 25 units.
-- **The bottleneck was the password.** The reconnect takes about nine
-  seconds, and it is not the transport: the bot opens the new socket in half
-  a second. The time goes into the hash of the password of the account in
+- **The bottleneck was the password.** The reconnect took about nine
+  seconds, and it was not the transport: the bot opens the new socket in half
+  a second. The time went into the hash of the password of the account in
   the worker pool of the server: 25 bots come back at the same moment, and
   the pool serves them one after the other. With Argon2id the hash of the
   password costs about 60 milliseconds instead of about 1.8 seconds, and the
   median of the reconnect fell from 10222 ms to 9136 ms. The timeout of the
   transport of the server (5 to 10 seconds) and the release of the stale
-  session add the rest.
+  session added the rest.
+- **The bottleneck is gone.** Before the fix the reconnect took about ten
+  seconds, and most of it was the wait of the server for the timeout of the
+  transport: the character was released only after 6.3 seconds of silence,
+  and the new connection of the bot then waited in vain for the old session,
+  so the exchange of the keys took 8.5 seconds. Now the server releases the
+  character after 2.6 seconds of silence, and the whole reconnect takes four.
+- **The refusals are expected.** The server refused 71 handshakes with
+  `character_in_use`: the bot retries its handshake every half a second
+  until the old session is released, and the server refuses the character
+  that is still in use. The refusal is the correct answer, it is cheap (it
+  happens before the check of the password), and it does not rotate the
+  secret of the character.
+
+#### The breakdown of the delay
+
+Every stage of the reconnect carries a mark, so the delay is not one number
+but a sum of the parts. The marks are in the report of every bot
+(`reconnect_key_exchange_ms`, `reconnect_handshake_ms`,
+`reconnect_world_entry_ms`) and in the log of the server, which writes the
+moment of the release of every character:
+
+```
+Session release: character=<uuid> peer=<id> reason=<reason> at_unix=<seconds> silence_s=<seconds>
+```
+
+The stages of the run against the live PostgreSQL, measured from the moment
+the bot lost its connection:
+
+| Stage | Before | After |
+|---|---|---|
+| The client opens the new connection | 510 ms | 514 ms |
+| The server releases the character | 6262 ms | 2601 ms |
+| The exchange of the keys ends | 8456 ms | 948 ms |
+| The handshake of the world is accepted | 10280 ms | 3998 ms |
+| The first snapshot of the world arrives | 10341 ms | 4043 ms |
+
+The server released every character with the reason `no_answer`: the client
+did not answer the question of the server, so its socket was dead. The
+release happened 2.60 to 2.73 seconds after the loss of the connection, which
+is the threshold of the silence of 1.5 seconds plus the wait of 1.2 seconds
+for the answer.
+
+#### The detection of the loss of the connection
+
+The mechanism has three levels, and all three are needed:
+
+1. **The heartbeat.** The client sends a keepalive every second instead of
+   every two seconds, so the server knows that a client is gone after a
+   missed keepalive.
+2. **The question of the server.** A session that stays quiet for 1.5
+   seconds is asked with a `PING`, and the server waits 1.2 seconds for the
+   `PONG`. Only a session that does not answer is released, so a character
+   is never released while its client is alive: two sessions never hold the
+   same character at the same time, and the refusal `character_in_use`
+   stays correct.
+3. **The goodbye.** A client that leaves on purpose sends a `LOGOUT` before
+   it closes the connection, so the server stores the progress of the
+   character and releases it at once. The goodbye is reliable, and ENet
+   delivers a reliable packet to the application only after the round trip
+   of the confirmation, so the client keeps the connection open for twelve
+   frames after the goodbye.
+
+The limit of the peers of ENet grew from 50 to 128. With 50 bots and 25
+reconnects the server refused the new connections while the old peers were
+still held, and the refusal of ENet cost about 7.5 seconds of every
+reconnect.
 
 The same scenario before the fix of this branch (6 bots, the same script)
 shows what was broken: none of the bots came back, every one of them was
@@ -1028,7 +1108,7 @@ arithmetic of the hash is much shorter.
 
 The scenario `tests/integration/postgres_persistence_probe.gd` is the check
 of a deployment: it uses the production `ClientNet`, so it speaks the
-protocol of version 12 to the server exactly like the windowed client does.
+protocol of version 13 to the server exactly like the windowed client does.
 The scenario has two phases, and the phase comes from the command line:
 
 - the phase `register` starts without an identity, so the server creates a

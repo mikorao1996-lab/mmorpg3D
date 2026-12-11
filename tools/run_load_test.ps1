@@ -8,7 +8,7 @@ tools/run_server.ps1, starts a number of headless bots against it, and
 collects the numbers of the run.
 
 Every bot is a Godot process with the production client net layer inside, so
-a bot speaks the protocol of version 11 to the server exactly like the
+a bot speaks the protocol of version 13 to the server exactly like the
 windowed client does: the key exchange of X25519, the password of the
 character, the world snapshots of the zone, and the simple actions of a
 player. Every bot keeps its identity in its own directory of user://, so the
@@ -81,6 +81,11 @@ The time a bot waits for its new session before it gives up. The default is
 The time between the loss of the connection and the new connection of a bot.
 The default is 0.5 seconds.
 
+.PARAMETER RecomputeOnly
+Rebuilds the summary of a run that is already on disk, without a new load.
+The parameter is used with -OutputDirectory of a finished run, so the numbers
+of the summary can be recalculated after the logs of the run are read again.
+
 .EXAMPLE
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/run_load_test.ps1 -BotCount 50
 #>
@@ -100,7 +105,8 @@ param(
     [int]$ReconnectBotCount = 0,
     [int]$ReconnectAtSeconds = -1,
     [int]$ReconnectTimeoutSeconds = 60,
-    [double]$ReconnectDelaySeconds = 0.5
+    [double]$ReconnectDelaySeconds = 0.5,
+    [switch]$RecomputeOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -247,15 +253,33 @@ if ($reconnectStride -gt 0) {
 Write-Host "Godot:  $godotExecutable"
 Write-Host "Output: $OutputDirectory"
 
+# The recompute mode rebuilds the summary of a run that is already on disk.
+# The load of the run is not repeated, so the numbers of the summary can be
+# corrected after the logs of the run are read again.
+if ($RecomputeOnly) {
+    $previousSummaryPath = Join-Path $OutputDirectory "summary.json"
+    if (-not (Test-Path $previousSummaryPath)) {
+        throw "The summary $previousSummaryPath does not exist, so there is nothing to recompute."
+    }
+    $previousSummary = Get-Content $previousSummaryPath -Raw | ConvertFrom-Json
+    $runId = [string]$previousSummary.run_id
+    $botLaunchTimes = @([datetimeoffset]::Parse([string]$previousSummary.started_at))
+    $loginSeconds = [double]$previousSummary.login_seconds
+    $loadStart = $botLaunchTimes[0]
+    $serverStartTime = $botLaunchTimes[0]
+    Write-Host "Recompute: the summary of the run $runId is rebuilt from the files of the run"
+}
+
 # The server is started through the script of the project, so the run uses
 # the same start path as a manual run.
+try {
+if (-not $RecomputeOnly) {
 $serverArguments = @(
     "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $serverScript,
     "-Port", "$Port", "-DatabaseMode", $DatabaseMode,
     "-CryptoMode", $CryptoMode,
     "-GodotPath", $godotExecutable, "-LogPath", $serverLog
 )
-try {
 $serverProcess = Start-Process -FilePath "powershell" -ArgumentList $serverArguments -PassThru -WindowStyle Hidden -RedirectStandardOutput $serverStdout -RedirectStandardError (Join-Path $OutputDirectory "server_stderr.log")
 
 # The engine is a child of the PowerShell process of the script, so the
@@ -397,6 +421,7 @@ while ($true) {
     Start-Sleep -Seconds 1
 }
 Write-Host "Load:   finished"
+}
 
 # The reports of the bots are the source of the numbers of the run.
 $reports = @()
@@ -603,6 +628,68 @@ foreach ($report in $reconnectReports) {
 }
 $reconnectFailed = $reconnectReports.Count - $reconnectSucceeded.Count
 
+# The releases of the sessions of the server. The log of the server carries
+# the moment of every release of a character, so the delay between the loss
+# of the connection of a client and the release of its character belongs to
+# the server and can be measured with the clock of the machine.
+$releasesByCharacter = @{}
+$releaseMatches = [regex]::Matches(
+    $serverLogContent,
+    "Session release: character=(\S+) peer=\d+ reason=(\S+) at_unix=([\d\.]+)"
+)
+foreach ($releaseMatch in $releaseMatches) {
+    $releasedCharacter = $releaseMatch.Groups[1].Value
+    if (-not $releasesByCharacter.ContainsKey($releasedCharacter)) {
+        $releasesByCharacter[$releasedCharacter] = @()
+    }
+    $releasesByCharacter[$releasedCharacter] += [pscustomobject]@{
+        reason = $releaseMatch.Groups[2].Value
+        at_unix = [double]$releaseMatch.Groups[3].Value
+    }
+}
+
+# The stages of the reconnect: the detection of the loss of the connection
+# on the server, the new connection of the client, the exchange of the keys,
+# the handshake of the world, and the first snapshot of the world.
+$reconnectReleaseTimes = @()
+$reconnectKeyExchangeTimes = @()
+$reconnectHandshakeTimes = @()
+$reconnectWorldEntryTimes = @()
+$reconnectReleaseReasons = @{}
+foreach ($report in $reconnectSucceeded) {
+    $keyExchange = [double]$report.reconnect_key_exchange_ms
+    if ($keyExchange -ge 0) {
+        $reconnectKeyExchangeTimes += $keyExchange
+    }
+    $handshake = [double]$report.reconnect_handshake_ms
+    if ($handshake -ge 0) {
+        $reconnectHandshakeTimes += $handshake
+    }
+    $worldEntry = [double]$report.reconnect_world_entry_ms
+    if ($worldEntry -ge 0) {
+        $reconnectWorldEntryTimes += $worldEntry
+    }
+    $droppedAt = [double]$report.reconnect_dropped_at_unix
+    $releasedCharacter = [string]$report.reconnect_character_id_before
+    if ($droppedAt -le 0 -or -not $releasesByCharacter.ContainsKey($releasedCharacter)) {
+        continue
+    }
+    foreach ($release in $releasesByCharacter[$releasedCharacter]) {
+        if ([double]$release.at_unix -lt ($droppedAt - 1.0)) {
+            continue
+        }
+        $reconnectReleaseTimes += ([double]$release.at_unix - $droppedAt) * 1000.0
+        $releaseReason = [string]$release.reason
+        if ($reconnectReleaseReasons.ContainsKey($releaseReason)) {
+            $reconnectReleaseReasons[$releaseReason] += 1
+        }
+        else {
+            $reconnectReleaseReasons[$releaseReason] = 1
+        }
+        break
+    }
+}
+
 $summary = [ordered]@{
     run_id = $runId
     started_at = $botLaunchTimes[0].ToString("o")
@@ -665,6 +752,16 @@ $summary = [ordered]@{
     reconnect_rejections_total = $reconnectRejections
     reconnect_state_matched = $reconnectStateMatched
     reconnect_identity_stable = $reconnectIdentityStable
+    reconnect_release_ms_median = [math]::Round((Get-Percentile $reconnectReleaseTimes 50), 0)
+    reconnect_release_ms_p95 = [math]::Round((Get-Percentile $reconnectReleaseTimes 95), 0)
+    reconnect_release_ms_max = [math]::Round((Get-Percentile $reconnectReleaseTimes 100), 0)
+    reconnect_release_measured = $reconnectReleaseTimes.Count
+    reconnect_release_reasons = $reconnectReleaseReasons
+    reconnect_key_exchange_ms_median = [math]::Round((Get-Percentile $reconnectKeyExchangeTimes 50), 0)
+    reconnect_handshake_ms_median = [math]::Round((Get-Percentile $reconnectHandshakeTimes 50), 0)
+    reconnect_handshake_ms_p95 = [math]::Round((Get-Percentile $reconnectHandshakeTimes 95), 0)
+    reconnect_world_entry_ms_median = [math]::Round((Get-Percentile $reconnectWorldEntryTimes 50), 0)
+    reconnect_world_entry_ms_p95 = [math]::Round((Get-Percentile $reconnectWorldEntryTimes 95), 0)
 }
 $summary | ConvertTo-Json -Depth 5 | Set-Content -Path $summaryJsonFile -Encoding UTF8
 
@@ -706,6 +803,14 @@ $table += "| Reconnect, median | $([math]::Round((Get-Percentile $reconnectTimes
 $table += "| Reconnect, p95 | $([math]::Round((Get-Percentile $reconnectTimes 95), 0)) ms |"
 $table += "| Reconnect, worst | $([math]::Round((Get-Percentile $reconnectTimes 100), 0)) ms |"
 $table += "| Reconnect, refusals of the server | $reconnectRejections |"
+$table += "| Reconnect, release of the session, median | $([math]::Round((Get-Percentile $reconnectReleaseTimes 50), 0)) ms |"
+$table += "| Reconnect, release of the session, p95 | $([math]::Round((Get-Percentile $reconnectReleaseTimes 95), 0)) ms |"
+$table += "| Reconnect, release of the session, worst | $([math]::Round((Get-Percentile $reconnectReleaseTimes 100), 0)) ms |"
+$table += "| Reconnect, new connection, median | $([math]::Round((Get-Percentile $reconnectConnectTimes 50), 0)) ms |"
+$table += "| Reconnect, key exchange, median | $([math]::Round((Get-Percentile $reconnectKeyExchangeTimes 50), 0)) ms |"
+$table += "| Reconnect, handshake of the world, median | $([math]::Round((Get-Percentile $reconnectHandshakeTimes 50), 0)) ms |"
+$table += "| Reconnect, first snapshot of the world, median | $([math]::Round((Get-Percentile $reconnectWorldEntryTimes 50), 0)) ms |"
+$table += "| Reconnect, first snapshot of the world, p95 | $([math]::Round((Get-Percentile $reconnectWorldEntryTimes 95), 0)) ms |"
 $table += "| Reconnect, state kept | $reconnectStateMatched of $($reconnectSucceeded.Count) |"
 $table += "| Reconnect, identity kept | $reconnectIdentityStable of $($reconnectSucceeded.Count) |"
 

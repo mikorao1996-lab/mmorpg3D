@@ -18,6 +18,12 @@ const REASON_CHARACTER_IN_USE: String = "character_in_use"
 const HANDSHAKE_RETRY_INTERVAL_SECONDS: float = 0.5
 ## The time the client keeps repeating a refused handshake.
 const HANDSHAKE_RETRY_TIMEOUT_SECONDS: float = 30.0
+## The number of frames a connection lives after the client said goodbye.
+##
+## The goodbye of the client is reliable, so it reaches the server only
+## after the round trip of the acknowledgement. The connection lives a few
+## frames, so the goodbye reaches the server before the connection closes.
+const CLOSING_FRAMES: int = 12
 
 signal connected()
 signal disconnected()
@@ -175,6 +181,10 @@ var _retry_started_at_ms: int = 0
 var _retry_kind: String = ""
 ## The payload of the handshake the client repeats.
 var _retry_payload: Dictionary = {}
+## The peer of a connection that said goodbye and is closing.
+var _closing_peer: ENetMultiplayerPeer = null
+## The number of frames the closing connection still has to live.
+var _closing_frames: int = 0
 
 
 func connect_to_server(address: String, port: int = ProtocolConstantsType.SERVER_PORT) -> Error:
@@ -203,9 +213,45 @@ func connect_to_server(address: String, port: int = ProtocolConstantsType.SERVER
 ## The peer is released, so the client stops polling a closed connection.
 func disconnect_from_server() -> void:
 	if peer != null:
-		peer.close()
+		_send_logout()
+		# The goodbye of the client is reliable, and a reliable packet
+		# reaches the server only after the round trip of the
+		# acknowledgement. The connection lives a few frames, so the
+		# goodbye reaches the server before the connection closes.
+		_closing_peer = peer
+		_closing_frames = CLOSING_FRAMES
 		peer = null
 	reset_session()
+
+
+## Polls the connection that said goodbye and is closing.
+##
+## The goodbye of the client is reliable, so it needs the round trip of the
+## acknowledgement of the server. The connection lives a few frames, so the
+## goodbye reaches the server before the connection closes.
+func _poll_closing_peer() -> void:
+	if _closing_peer == null:
+		return
+	_closing_frames -= 1
+	_closing_peer.poll()
+	if _closing_frames > 0:
+		return
+	_closing_peer.close()
+	_closing_peer = null
+
+
+## Says goodbye to the server.
+##
+## The server stores the progress of the character at once, so the client
+## does not wait for the timeout of the transport when it leaves. The
+## goodbye is a courtesy: a client that does not say goodbye is released
+## by the server when it stops talking.
+func _send_logout() -> void:
+	if not _channel_ready:
+		return
+	var error: Error = send_packet(ProtocolConstantsType.OPCODE_LOGOUT, {}, false)
+	if error != OK:
+		push_warning("Could not say goodbye to the server: %s" % error)
 
 
 ## Forgets the state of the session of the client.
@@ -227,6 +273,7 @@ func reset_session() -> void:
 
 
 func _process(delta: float) -> void:
+	_poll_closing_peer()
 	if peer == null:
 		return
 	peer.poll()
@@ -402,6 +449,15 @@ func handle_packet(channel: int, packet: PackedByteArray) -> void:
 			)
 		ProtocolConstantsType.OPCODE_KEEPALIVE_ACK:
 			pass
+		ProtocolConstantsType.OPCODE_PING:
+			# The server asks whether this client is still there, so the
+			# client answers at once. The answer tells the server that the
+			# session is alive, so the server keeps the character of the
+			# client instead of releasing it.
+			send_packet(
+				ProtocolConstantsType.OPCODE_PONG,
+				{"nonce": str(payload.get("nonce", ""))},
+			)
 		ProtocolConstantsType.OPCODE_ITEM_USE_RESULT:
 			var accepted_value: Variant = payload.get("accepted", null)
 			var reason_value: Variant = payload.get("reason", null)
@@ -1132,7 +1188,11 @@ func _store_issued_identity(payload: Dictionary) -> void:
 		push_warning("Could not store the identity of the character")
 
 
-func send_packet(opcode: int, payload: Dictionary = {}) -> Error:
+func send_packet(
+	opcode: int,
+	payload: Dictionary = {},
+	reliable: bool = true,
+) -> Error:
 	if peer == null:
 		return ERR_UNCONFIGURED
 	var sequence: int = PacketCodecType.next_sequence(_sequence)
@@ -1154,7 +1214,8 @@ func send_packet(opcode: int, payload: Dictionary = {}) -> Error:
 	var send_error: Error = server_peer.send(
 		ProtocolConstantsType.to_transport_channel(ProtocolConstantsType.EVENT_CHANNEL),
 		packet,
-		ProtocolConstantsType.PACKET_FLAG_RELIABLE,
+		ProtocolConstantsType.PACKET_FLAG_RELIABLE if reliable
+			else ProtocolConstantsType.PACKET_FLAG_UNRELIABLE,
 	)
 	if send_error == OK:
 		_sequence = sequence

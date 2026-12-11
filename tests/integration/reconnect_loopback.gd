@@ -30,6 +30,7 @@ const CharacterIdentityType: GDScript = preload("res://client/scripts/character_
 const PORT: int = 7796
 const IDENTITY_PATH: String = "user://reconnect_loopback_identity.json"
 const FOREIGN_IDENTITY_PATH: String = "user://reconnect_loopback_foreign_identity.json"
+const GONE_IDENTITY_PATH: String = "user://reconnect_loopback_gone_identity.json"
 const TIMEOUT_SECONDS: float = 30.0
 const TARGET_MOB_ID: String = "training_slime"
 const QUEST_ID: String = "slime_problem"
@@ -45,11 +46,27 @@ const POSITION_TOLERANCE: float = 2.0
 const SLIME_GOLD: int = 4
 const SLIME_EXPERIENCE: int = 25
 
+## A client that can hold back its keepalives.
+##
+## The server asks a client that stopped talking whether it is still there,
+## and the client answers the question at once. The check of the session
+## needs a client that misses a keepalive and still answers, so the server
+## sees that the session of the client is alive.
+class QuietClient extends "res://client/scripts/client_net.gd":
+	## Reports whether the client holds back its keepalives.
+	var quiet: bool = false
+
+	func send_keepalive() -> Error:
+		if quiet:
+			return OK
+		return super.send_keepalive()
+
+
 var _listener: RefCounted
 var _world: RefCounted
 var _repository: RefCounted
 var _service: RefCounted
-var _client: Node
+var _client: QuietClient = null
 var _character_ids: Dictionary = {}
 var _snapshots: Array = []
 var _peer_id: int = 0
@@ -119,7 +136,7 @@ func _run() -> void:
 		return
 
 	# The first client enters the world and receives an identity.
-	_client = ClientNetType.new()
+	_client = QuietClient.new()
 	add_child(_client)
 	_client.identity_path = IDENTITY_PATH
 	_client.world_snapshot.connect(_on_world_snapshot)
@@ -168,12 +185,17 @@ func _run() -> void:
 	# The character picks up the loot of the kill. The kill can leave more
 	# than one drop, so the bot picks them up one after the other.
 	var loot_deadline_ms: int = Time.get_ticks_msec() + 5000
+	var last_pickup_ms: int = 0
 	while (
 		Time.get_ticks_msec() < loot_deadline_ms
 		and not _carried_item_ids().has(EQUIP_ITEM_ID)
 	):
 		var current_drop_id: int = _latest_drop_id()
-		if current_drop_id > 0:
+		# The client asks for the loot at the pace of a player and not once
+		# per frame, so the server does not drop the requests of the client
+		# as a flood of requests.
+		if current_drop_id > 0 and Time.get_ticks_msec() - last_pickup_ms >= 100:
+			last_pickup_ms = Time.get_ticks_msec()
 			_client.request_loot_pickup(current_drop_id)
 		await get_tree().process_frame
 	if not _carried_item_ids().has(EQUIP_ITEM_ID):
@@ -202,6 +224,23 @@ func _run() -> void:
 		_fail("The second client was refused for the wrong reason: %s" % busy_reason)
 		return
 
+	# The server asks a client that stopped talking whether it is still
+	# there. The first client holds back its keepalives, so the server asks
+	# it, and the client answers the question. The session of the client is
+	# alive, so it keeps the character and a second client does not get in.
+	_client.quiet = true
+	if not await _wait_for(func() -> bool: return int(_listener.call("get_questions_asked")) > 0):
+		_fail("The server did not ask the client whether it is still there")
+		return
+	var answered_reason: String = await _open_again(character_id, character_token)
+	if answered_reason != "character_in_use":
+		_fail(
+			"A client that answered the question of the server lost its character: %s"
+			% answered_reason
+		)
+		return
+	_client.quiet = false
+
 	# The refusal has to leave the secret of the character as it is, or the
 	# client that owns it could never come back to its character.
 	var stored: Dictionary = _repository.characters.get(character_id, {})
@@ -223,6 +262,13 @@ func _run() -> void:
 	_client.disconnect_from_server()
 	if not await _wait_for(func() -> bool: return _character_ids.is_empty()):
 		_fail("The server did not store the character of the client")
+		return
+
+	# The client says goodbye before it closes the connection, so the server
+	# releases the character at once instead of waiting for the timeout of
+	# the transport.
+	if not await _wait_for(func() -> bool: return _release_reason(character_id) == "logout"):
+		_fail("The server did not release the character of a client that said goodbye")
 		return
 	var stored_after_exit: Dictionary = _repository.characters.get(character_id, {})
 	if int(stored_after_exit.get("gold", 0)) != STARTING_GOLD + SLIME_GOLD:
@@ -299,7 +345,26 @@ func _run() -> void:
 	if not await _wait_for(func() -> bool: return _character_ids.is_empty()):
 		_fail("The server did not release the character of the returning client")
 		return
-	var last_reason: String = await _open_again(character_id, new_token)
+
+	# A client that stops talking without saying goodbye is gone: the server
+	# asks it whether it is still there, and it releases the character when
+	# the answer does not come.
+	var gone_client: QuietClient = await _open_and_hold(character_id, new_token)
+	if gone_client == null:
+		return
+	gone_client.set_process(false)
+	if not await _wait_for(func() -> bool: return _release_reason(character_id) == "no_answer"):
+		_fail("The server did not release the character of a client that does not answer")
+		return
+
+	# The server issues a new secret for every session, so the secret of
+	# the client that held the character is the secret of the character now.
+	var gone_identity: RefCounted = gone_client.character_identity
+	var gone_token: String = str(gone_identity.call("get", "character_token"))
+	if gone_token.is_empty() or gone_token == new_token:
+		_fail("The server did not issue a new secret for the session")
+		return
+	var last_reason: String = await _open_again(character_id, gone_token)
 	if last_reason != "":
 		_fail("The new secret of the character did not open it: %s" % last_reason)
 		return
@@ -307,6 +372,57 @@ func _run() -> void:
 	_cleanup_identity_files()
 	print("RECONNECT_LOOPBACK_OK")
 	get_tree().quit(0)
+
+
+## Opens the character with another client and keeps the client alive.
+##
+## The result is the client, so the check can stop the client and let the
+## server notice the loss of the connection by itself.
+func _open_and_hold(
+	character_id: String,
+	character_token: String,
+) -> QuietClient:
+	var state: Dictionary = {"hello": false, "reason": ""}
+	var client: QuietClient = QuietClient.new()
+	add_child(client)
+	client.identity_path = GONE_IDENTITY_PATH
+	client.hello_accepted.connect(
+		func(_protocol: int, _player_id: int) -> void: state["hello"] = true
+	)
+	client.hello_rejected.connect(
+		func(refusal: String) -> void: state["reason"] = refusal
+	)
+	var identity: RefCounted = CharacterIdentityType.new(GONE_IDENTITY_PATH)
+	identity.call("store", character_id, character_token)
+	client.character_identity = identity
+	var error: Error = client.connect_to_server("127.0.0.1", PORT)
+	if error != OK:
+		_fail("The client did not connect: %s" % error)
+		return null
+	if not await _wait_for(
+		func() -> bool: return bool(state["hello"]) or not str(state["reason"]).is_empty()
+	):
+		_fail("The server did not answer the handshake of the client")
+		return null
+	if not bool(state["hello"]):
+		_fail("The server refused the character: %s" % str(state["reason"]))
+		return null
+	return client
+
+
+## Returns the reason of the last release of a character.
+##
+## The server keeps the releases of the sessions, so the check can see
+## whether a character was released because the client said goodbye, because
+## the client did not answer the question of the server, or because the
+## transport noticed the loss of the connection.
+func _release_reason(character_id: String) -> String:
+	var reason: String = ""
+	var releases: Array = _listener.call("get_session_releases")
+	for release: Dictionary in releases:
+		if str(release.get("character_id", "")) == character_id:
+			reason = str(release.get("reason", ""))
+	return reason
 
 
 ## Opens the character with another client and returns the reason of the
@@ -528,7 +644,7 @@ func _capture_state(snapshot: Dictionary, peer_id: int) -> Dictionary:
 
 
 func _cleanup_identity_files() -> void:
-	for path: String in [IDENTITY_PATH, FOREIGN_IDENTITY_PATH]:
+	for path: String in [IDENTITY_PATH, FOREIGN_IDENTITY_PATH, GONE_IDENTITY_PATH]:
 		var directory: DirAccess = DirAccess.open("user://")
 		if directory != null:
 			directory.remove(path.get_file())
