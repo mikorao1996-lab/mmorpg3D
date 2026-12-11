@@ -54,6 +54,15 @@ writes the name of the account and its password, signs in, or makes an
 account, and the language of the interface is chosen there as well, so the
 texts are read in Russian or in English.
 
+The list of the languages always shows the language the interface is written
+in, so the player never reads a list that names one language while the texts
+are in another one. The choice switches the whole client: the screen of the
+sign-in, the screen of the characters, the HUD, the chat, the panels of the
+items and of the quests, and the names above the heads are read again in the
+new language. The list is built by `client/scripts/locale_service.gd`, which
+also tells the language of the interface from the locale of the machine, so a
+machine without a translation of its own language gets the default English.
+
 The server owns the accounts: it checks the password, it keeps the hash of
 it in PostgreSQL, and it answers with the characters of the account. The
 screen of the choice of a character shows that list with the level and the
@@ -488,6 +497,11 @@ The suite holds the check of the service of the accounts
 the refusal of a wrong password, the characters of a login, a foreign
 account, a foreign secret, and the rotation of the secret of a character.
 
+It holds the check of the language of the interface as well
+(`tests/unit/locale_service_test.gd`): the languages the client offers, the
+language the interface shows, and the list of the languages on the screen of
+the sign-in.
+
 ## Network integration check
 
 ```powershell
@@ -575,7 +589,10 @@ the saved secret.
 The fourteenth integration scene checks the screens of the account themselves:
 the screen of the sign-in opens before the characters, the registration opens
 the screen of the characters, the player signs out and comes back, and the
-screens close when the player walks into the world.
+screens close when the player walks into the world. It checks the list of the
+languages of the sign-in screen as well: the list shows the language of the
+interface, the choice of another language reads the texts of the screen again
+in that language, and the language of the interface comes back afterwards.
 
 The runner starts every scene of the list and stops at the first failure. A
 finished run of the fourteen scenes of the project prints fourteen tokens
@@ -667,7 +684,7 @@ That arithmetic runs in the worker pool of the server
 thread reads the packets of the clients, gives the arithmetic to the threads
 of the pool, and applies the result when it comes back. The repository and
 the scene stay in the main thread, and a thread of the pool never sees
-either of them. The cryptographic parameters, the protocol of version 11, and
+either of them. The cryptographic parameters, the protocol of version 12, and
 the limits of the server are the same as before.
 
 ### The burst without the pause
@@ -794,7 +811,7 @@ that arithmetic: the GDScript of the project (`shared/protocol/x25519.gd`
 and `server/crypto/crypto_backend.gd`) and a native module of C++ in
 `native/crypto`, which is constant time and much faster. Both give the same
 bytes, so the choice of the backend does not change the protocol of version
-11 and does not change the hashes in the database.
+12 and does not change the hashes in the database.
 
 `tools/build_server.ps1` builds the module before the export, with the same
 call it uses for the driver of PostgreSQL:
@@ -852,7 +869,7 @@ does not fall down:
 
 The scenario `tests/integration/postgres_persistence_probe.gd` is the check
 of a deployment: it uses the production `ClientNet`, so it speaks the
-protocol of version 11 to the server exactly like the windowed client does.
+protocol of version 12 to the server exactly like the windowed client does.
 The scenario has two phases, and the phase comes from the command line:
 
 - the phase `register` starts without an identity, so the server creates a
