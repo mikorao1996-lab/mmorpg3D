@@ -30,6 +30,17 @@ var key_exchange_result_at_ms: int = 0
 var hello_sent_at_ms: int = 0
 ## The moment the client received the answer of the handshake.
 var hello_accepted_at_ms: int = 0
+## The moment the client sent the key exchange of the last session.
+##
+## The moment of the first session stays in `key_exchange_sent_at_ms`, and
+## this moment belongs to the last session, so the stages of a reconnect can
+## be measured with it.
+var last_key_exchange_sent_at_ms: int = 0
+## The moment the client received the answer of the key exchange of the
+## last session.
+var last_key_exchange_result_at_ms: int = 0
+## The moment the client sent the last handshake.
+var last_hello_sent_at_ms: int = 0
 
 
 ## Sends the key exchange and remembers when it left.
@@ -38,21 +49,27 @@ var hello_accepted_at_ms: int = 0
 ## project runs in GDScript, so the moment of the request and the moment of
 ## the answer show the cost of the handshake of the server.
 func send_key_exchange() -> Error:
+	var now_ms: int = Time.get_ticks_msec()
 	if key_exchange_sent_at_ms == 0:
-		key_exchange_sent_at_ms = Time.get_ticks_msec()
+		key_exchange_sent_at_ms = now_ms
+	last_key_exchange_sent_at_ms = now_ms
 	return super.send_key_exchange()
 
 
 ## Handles the answer of the key exchange and remembers when it arrived.
 func _handle_key_exchange_result(payload: Dictionary) -> void:
-	key_exchange_result_at_ms = Time.get_ticks_msec()
+	var now_ms: int = Time.get_ticks_msec()
+	key_exchange_result_at_ms = now_ms
+	last_key_exchange_result_at_ms = now_ms
 	super._handle_key_exchange_result(payload)
 
 
 ## Sends the handshake and remembers when it left.
 func send_hello() -> Error:
+	var now_ms: int = Time.get_ticks_msec()
 	if hello_sent_at_ms == 0:
-		hello_sent_at_ms = Time.get_ticks_msec()
+		hello_sent_at_ms = now_ms
+	last_hello_sent_at_ms = now_ms
 	return super.send_hello()
 
 

@@ -120,6 +120,7 @@ func _probe_stale_session(character_id: String, peer_id: int) -> bool:
 		"Peer %d is silent for %.1f s, the session of the character %s is released"
 		% [owner_id, silence_seconds, character_id]
 	)
+	_log_session_release(owner_id, character_id, "silence", silence_seconds)
 	# The world stores the progress of the character before the session is
 	# released, so the new client gets the state of the old session.
 	player_disconnected.emit(owner_id)
@@ -129,6 +130,31 @@ func _probe_stale_session(character_id: String, peer_id: int) -> bool:
 	if peer != null:
 		peer.disconnect_peer(owner_id)
 	return true
+
+
+## Writes the release of a session into the log of the server.
+##
+## The line carries the identifier of the character, the moment of the
+## release, and the reason of it, so the numbers of the load test can be
+## put together with the numbers of the clients: the delay of a reconnect
+## is measured from the moment the client lost its connection to the moment
+## the server released the character.
+func _log_session_release(
+	peer_id: int,
+	character_id: String,
+	reason: String,
+	silence_seconds: float,
+) -> void:
+	PROJECT_LOGGER.log_info(
+		"Session release: character=%s peer=%d reason=%s at_unix=%.3f silence_s=%.2f"
+		% [
+			character_id,
+			peer_id,
+			reason,
+			Time.get_unix_time_from_system(),
+			silence_seconds,
+		]
+	)
 
 
 ## Sets the service that owns the logins of the players.
@@ -1271,6 +1297,15 @@ func _on_peer_disconnected(peer_id: int) -> void:
 	if not sessions.has(peer_id):
 		return
 	var session: RefCounted = sessions[peer_id]
+	var silence_seconds: float = float(
+		Time.get_ticks_msec() - int(session.get("last_activity_ms"))
+	) / 1000.0
+	_log_session_release(
+		peer_id,
+		str(session.get("character_id", "")),
+		"transport",
+		silence_seconds,
+	)
 	if session.authenticated:
 		# The world saves the progress of the character before the session is
 		# released, so a new client cannot write over a character that is

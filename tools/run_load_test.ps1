@@ -603,6 +603,68 @@ foreach ($report in $reconnectReports) {
 }
 $reconnectFailed = $reconnectReports.Count - $reconnectSucceeded.Count
 
+# The releases of the sessions of the server. The log of the server carries
+# the moment of every release of a character, so the delay between the loss
+# of the connection of a client and the release of its character belongs to
+# the server and can be measured with the clock of the machine.
+$releasesByCharacter = @{}
+$releaseMatches = [regex]::Matches(
+    $serverLogContent,
+    "Session release: character=(S+) peer=d+ reason=(S+) at_unix=([d.]+)"
+)
+foreach ($releaseMatch in $releaseMatches) {
+    $releasedCharacter = $releaseMatch.Groups[1].Value
+    if (-not $releasesByCharacter.ContainsKey($releasedCharacter)) {
+        $releasesByCharacter[$releasedCharacter] = @()
+    }
+    $releasesByCharacter[$releasedCharacter] += [pscustomobject]@{
+        reason = $releaseMatch.Groups[2].Value
+        at_unix = [double]$releaseMatch.Groups[3].Value
+    }
+}
+
+# The stages of the reconnect: the detection of the loss of the connection
+# on the server, the new connection of the client, the exchange of the keys,
+# the handshake of the world, and the first snapshot of the world.
+$reconnectReleaseTimes = @()
+$reconnectKeyExchangeTimes = @()
+$reconnectHandshakeTimes = @()
+$reconnectWorldEntryTimes = @()
+$reconnectReleaseReasons = @{}
+foreach ($report in $reconnectSucceeded) {
+    $keyExchange = [double]$report.reconnect_key_exchange_ms
+    if ($keyExchange -ge 0) {
+        $reconnectKeyExchangeTimes += $keyExchange
+    }
+    $handshake = [double]$report.reconnect_handshake_ms
+    if ($handshake -ge 0) {
+        $reconnectHandshakeTimes += $handshake
+    }
+    $worldEntry = [double]$report.reconnect_world_entry_ms
+    if ($worldEntry -ge 0) {
+        $reconnectWorldEntryTimes += $worldEntry
+    }
+    $droppedAt = [double]$report.reconnect_dropped_at_unix
+    $releasedCharacter = [string]$report.reconnect_character_id_before
+    if ($droppedAt -le 0 -or -not $releasesByCharacter.ContainsKey($releasedCharacter)) {
+        continue
+    }
+    foreach ($release in $releasesByCharacter[$releasedCharacter]) {
+        if ([double]$release.at_unix -lt ($droppedAt - 1.0)) {
+            continue
+        }
+        $reconnectReleaseTimes += ([double]$release.at_unix - $droppedAt) * 1000.0
+        $releaseReason = [string]$release.reason
+        if ($reconnectReleaseReasons.ContainsKey($releaseReason)) {
+            $reconnectReleaseReasons[$releaseReason] += 1
+        }
+        else {
+            $reconnectReleaseReasons[$releaseReason] = 1
+        }
+        break
+    }
+}
+
 $summary = [ordered]@{
     run_id = $runId
     started_at = $botLaunchTimes[0].ToString("o")
@@ -665,6 +727,16 @@ $summary = [ordered]@{
     reconnect_rejections_total = $reconnectRejections
     reconnect_state_matched = $reconnectStateMatched
     reconnect_identity_stable = $reconnectIdentityStable
+    reconnect_release_ms_median = [math]::Round((Get-Percentile $reconnectReleaseTimes 50), 0)
+    reconnect_release_ms_p95 = [math]::Round((Get-Percentile $reconnectReleaseTimes 95), 0)
+    reconnect_release_ms_max = [math]::Round((Get-Percentile $reconnectReleaseTimes 100), 0)
+    reconnect_release_measured = $reconnectReleaseTimes.Count
+    reconnect_release_reasons = $reconnectReleaseReasons
+    reconnect_key_exchange_ms_median = [math]::Round((Get-Percentile $reconnectKeyExchangeTimes 50), 0)
+    reconnect_handshake_ms_median = [math]::Round((Get-Percentile $reconnectHandshakeTimes 50), 0)
+    reconnect_handshake_ms_p95 = [math]::Round((Get-Percentile $reconnectHandshakeTimes 95), 0)
+    reconnect_world_entry_ms_median = [math]::Round((Get-Percentile $reconnectWorldEntryTimes 50), 0)
+    reconnect_world_entry_ms_p95 = [math]::Round((Get-Percentile $reconnectWorldEntryTimes 95), 0)
 }
 $summary | ConvertTo-Json -Depth 5 | Set-Content -Path $summaryJsonFile -Encoding UTF8
 
@@ -706,6 +778,14 @@ $table += "| Reconnect, median | $([math]::Round((Get-Percentile $reconnectTimes
 $table += "| Reconnect, p95 | $([math]::Round((Get-Percentile $reconnectTimes 95), 0)) ms |"
 $table += "| Reconnect, worst | $([math]::Round((Get-Percentile $reconnectTimes 100), 0)) ms |"
 $table += "| Reconnect, refusals of the server | $reconnectRejections |"
+$table += "| Reconnect, release of the session, median | $([math]::Round((Get-Percentile $reconnectReleaseTimes 50), 0)) ms |"
+$table += "| Reconnect, release of the session, p95 | $([math]::Round((Get-Percentile $reconnectReleaseTimes 95), 0)) ms |"
+$table += "| Reconnect, release of the session, worst | $([math]::Round((Get-Percentile $reconnectReleaseTimes 100), 0)) ms |"
+$table += "| Reconnect, new connection, median | $([math]::Round((Get-Percentile $reconnectConnectTimes 50), 0)) ms |"
+$table += "| Reconnect, key exchange, median | $([math]::Round((Get-Percentile $reconnectKeyExchangeTimes 50), 0)) ms |"
+$table += "| Reconnect, handshake of the world, median | $([math]::Round((Get-Percentile $reconnectHandshakeTimes 50), 0)) ms |"
+$table += "| Reconnect, first snapshot of the world, median | $([math]::Round((Get-Percentile $reconnectWorldEntryTimes 50), 0)) ms |"
+$table += "| Reconnect, first snapshot of the world, p95 | $([math]::Round((Get-Percentile $reconnectWorldEntryTimes 95), 0)) ms |"
 $table += "| Reconnect, state kept | $reconnectStateMatched of $($reconnectSucceeded.Count) |"
 $table += "| Reconnect, identity kept | $reconnectIdentityStable of $($reconnectSucceeded.Count) |"
 
