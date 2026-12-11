@@ -286,12 +286,14 @@ Both the database persistence and the chat are implemented:
   `server/db/memory_account_repository.gd` for the in-memory fallback, and
   the storage hands both of them to the session service
   (`server/db/character_storage.gd:60`). The hash itself is built by
-  `server/db/password_hasher.gd`: PBKDF2-HMAC-SHA256 with 600000
-  iterations, built from the HMAC of Godot, without an external library.
+  `server/db/password_hasher.gd`: Argon2id of RFC 9106 (19 MiB of memory,
+  three passes) for every new hash, built in the native module of the
+  project, and PBKDF2-HMAC-SHA256 with 600000 iterations, built from the HMAC
+  of Godot, for the rows that were written before and for the fallback.
   The hash carries its parameters, so a row that was written with another
   number of iterations is still checked the way it was written, and the
-  column `password_algo` names the algorithm, so Argon2id of PostgreSQL
-  can live next to it.
+  column `password_algo` names the algorithm, so both formats can live next
+  to each other.
 - The chat lives in `server/systems/chat_system.gd` and
   `server/systems/party_system.gd`. The server decides who receives a message
   (`server/world/server_world.gd:50`), and the loopback scenario

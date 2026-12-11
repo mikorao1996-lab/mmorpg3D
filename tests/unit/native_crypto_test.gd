@@ -310,6 +310,7 @@ func _check_password_hash() -> bool:
 		"the-password-of-the-character",
 		salt_hex,
 		iterations,
+		PasswordHasherType.ALGORITHM_PBKDF2,
 	)
 	if stored.is_empty():
 		push_error("The password hasher did not produce a hash")

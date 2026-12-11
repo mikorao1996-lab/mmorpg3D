@@ -1,3 +1,4 @@
+#include "argon2.h"
 #include "crypto_types.h"
 #include "sha256.h"
 #include "x25519.h"
@@ -50,6 +51,18 @@ public:
 			const PackedByteArray &p_salt,
 			int64_t p_iterations,
 			int64_t p_key_length);
+
+	/// The hash of a password with Argon2id.
+	///
+	/// The result is empty when the parameters are not allowed, so a caller
+	/// never writes a half computed hash into a database.
+	static PackedByteArray argon2id(
+			const PackedByteArray &p_password,
+			const PackedByteArray &p_salt,
+			int64_t p_memory_kib,
+			int64_t p_time_cost,
+			int64_t p_lanes,
+			int64_t p_tag_length);
 };
 
 
@@ -68,6 +81,19 @@ void NativeCrypto::_bind_methods() {
 			"NativeCrypto",
 			D_METHOD("pbkdf2_sha256", "password", "salt", "iterations", "key_length"),
 			&NativeCrypto::pbkdf2_sha256
+	);
+	ClassDB::bind_static_method(
+			"NativeCrypto",
+			D_METHOD(
+					"argon2id",
+					"password",
+					"salt",
+					"memory_kib",
+					"time_cost",
+					"lanes",
+					"tag_length"
+			),
+			&NativeCrypto::argon2id
 	);
 }
 
@@ -128,6 +154,48 @@ PackedByteArray NativeCrypto::pbkdf2_sha256(
 			result.ptrw(),
 			static_cast<size_t>(p_key_length)
 	);
+	return result;
+}
+
+
+PackedByteArray NativeCrypto::argon2id(
+		const PackedByteArray &p_password,
+		const PackedByteArray &p_salt,
+		int64_t p_memory_kib,
+		int64_t p_time_cost,
+		int64_t p_lanes,
+		int64_t p_tag_length
+) {
+	PackedByteArray result;
+	if (p_memory_kib < 8 || p_time_cost < 1 || p_lanes < 1 || p_tag_length < 4) {
+		return result;
+	}
+	if (p_salt.size() < 8 || p_salt.size() > 0xFFFFFFFF) {
+		return result;
+	}
+	if (p_password.size() > 0xFFFFFFFF) {
+		return result;
+	}
+	result.resize(p_tag_length);
+	if (!mmorpg3d::crypto::argon2_hash(
+			mmorpg3d::crypto::ARGON2_TYPE_ID,
+			mmorpg3d::crypto::ARGON2_VERSION_13,
+			static_cast<uint32_t>(p_lanes),
+			static_cast<uint32_t>(p_memory_kib),
+			static_cast<uint32_t>(p_time_cost),
+			static_cast<uint32_t>(p_tag_length),
+			p_password.ptr(),
+			static_cast<size_t>(p_password.size()),
+			p_salt.ptr(),
+			static_cast<size_t>(p_salt.size()),
+			nullptr,
+			0,
+			nullptr,
+			0,
+			result.ptrw()
+	)) {
+		result.clear();
+	}
 	return result;
 }
 

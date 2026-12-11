@@ -65,14 +65,23 @@ static func _verify_password(data: Dictionary) -> Dictionary:
 ## random numbers of the engine stay in that thread. A job without a salt
 ## of the right size is refused, because the hasher would have to make a
 ## random salt in the thread of the pool.
+##
+## The algorithm of the hash is the one of the job, or the algorithm of the
+## server when the job does not name one. The result carries the algorithm
+## that was really used, so a hash of PBKDF2 that stands in for a hash of
+## Argon2id is written with the algorithm of PBKDF2.
 static func _hash_password(data: Dictionary) -> Dictionary:
+	var algo: String = str(data.get("algo", ""))
+	if algo.is_empty():
+		algo = PasswordHasherType.primary_algorithm()
 	var salt_hex: String = str(data.get("salt_hex", ""))
-	if salt_hex.length() != PasswordHasherType.SALT_SIZE_BYTES * 2:
+	if salt_hex.length() != PasswordHasherType.salt_size_bytes(algo) * 2:
 		return {"ok": false, "reason": "password_error"}
 	var hash_result: Dictionary = PasswordHasherType.hash_password(
 		str(data.get("password", "")),
 		salt_hex,
 		int(data.get("iterations", PasswordHasherType.DEFAULT_ITERATIONS)),
+		algo,
 	)
 	if hash_result.is_empty():
 		return {"ok": false, "reason": "password_error"}
@@ -100,13 +109,17 @@ static func _change_password(data: Dictionary) -> Dictionary:
 	var new_password: String = str(data.get("new_password", ""))
 	if new_password.is_empty():
 		return {"ok": true, "verified": true, "reason": "empty_password"}
+	var algo: String = str(data.get("new_algo", ""))
+	if algo.is_empty():
+		algo = PasswordHasherType.primary_algorithm()
 	var salt_hex: String = str(data.get("salt_hex", ""))
-	if salt_hex.length() != PasswordHasherType.SALT_SIZE_BYTES * 2:
+	if salt_hex.length() != PasswordHasherType.salt_size_bytes(algo) * 2:
 		return {"ok": true, "verified": true, "reason": "password_error"}
 	var hash_result: Dictionary = PasswordHasherType.hash_password(
 		new_password,
 		salt_hex,
 		int(data.get("iterations", PasswordHasherType.DEFAULT_ITERATIONS)),
+		algo,
 	)
 	if hash_result.is_empty():
 		return {"ok": true, "verified": true, "reason": "password_error"}

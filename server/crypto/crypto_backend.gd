@@ -223,6 +223,73 @@ static func pbkdf2_sha256(
 	return gdscript_pbkdf2_sha256(password, salt, iterations, key_length)
 
 
+## Reports whether the native module can compute Argon2id.
+##
+## Argon2id is the memory hard function of RFC 9106 and it needs the native
+## module of the project. The mode `gdscript` never takes it, so a server
+## without the build of the module falls back to PBKDF2.
+static func argon2id_available() -> bool:
+	if resolve_mode() == MODE_GDSCRIPT:
+		return false
+	if _native_loaded:
+		return true
+	# The module is loaded in the thread of the server, so the threads of
+	# the pool of the handshake never load a library.
+	if OS.get_thread_caller_id() != OS.get_main_thread_id():
+		return false
+	return native_module_loaded()
+
+
+## The hash of a password with Argon2id.
+##
+## The result is empty when the native module is not there or when the
+## parameters are not allowed, so the caller can fall back to PBKDF2.
+static func argon2id(
+	password: PackedByteArray,
+	salt: PackedByteArray,
+	memory_kib: int,
+	time_cost: int,
+	lanes: int,
+	tag_length: int,
+) -> PackedByteArray:
+	if not argon2id_available():
+		return PackedByteArray()
+	return native_argon2id(
+		password,
+		salt,
+		memory_kib,
+		time_cost,
+		lanes,
+		tag_length,
+	)
+
+
+## The hash of a password with Argon2id in the native module.
+static func native_argon2id(
+	password: PackedByteArray,
+	salt: PackedByteArray,
+	memory_kib: int,
+	time_cost: int,
+	lanes: int,
+	tag_length: int,
+) -> PackedByteArray:
+	if not native_module_loaded():
+		return PackedByteArray()
+	var result: Variant = ClassDB.class_call_static(
+		NATIVE_CLASS,
+		"argon2id",
+		password,
+		salt,
+		memory_kib,
+		time_cost,
+		lanes,
+		tag_length,
+	)
+	if result is PackedByteArray:
+		return result
+	return PackedByteArray()
+
+
 ## The public key of a private key of X25519 in the native module.
 static func native_x25519_public_key(private_key: PackedByteArray) -> PackedByteArray:
 	if not native_module_loaded():
