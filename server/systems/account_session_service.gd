@@ -237,6 +237,7 @@ func select_character(
 	character_id: String,
 	character_token: String,
 	account_login: String,
+	peer_id: int = -1,
 ) -> Dictionary:
 	var trimmed_id: String = character_id.strip_edges()
 	if trimmed_id.is_empty():
@@ -257,6 +258,7 @@ func select_character(
 			trimmed_id,
 			"",
 			false,
+			peer_id,
 		)
 		if not bool(opened.get("ok", false)):
 			return _character_failure(str(opened.get("reason", REASON_DATABASE_ERROR)))
@@ -266,6 +268,7 @@ func select_character(
 		trimmed_id,
 		character_token,
 		true,
+		peer_id,
 	)
 	if not bool(opened_by_token.get("ok", false)):
 		return _character_failure(str(opened_by_token.get("reason", REASON_IDENTITY_MISMATCH)))

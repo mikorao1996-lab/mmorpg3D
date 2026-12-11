@@ -46,6 +46,11 @@ func _ready() -> void:
 	_report_directory = _read_string("--report-dir=", "user://load_test")
 	_ready_directory = _read_string("--ready-dir=", "")
 	var go_file: String = _read_string("--go-file=", "")
+	var reconnect_file: String = _read_string("--reconnect-file=", "")
+	var reconnect_stride: int = _read_int("--reconnect-stride=", 0)
+	var reconnect_offset: int = _read_int("--reconnect-offset=", 0)
+	var reconnect_delay: float = _read_float("--reconnect-delay=", 0.5)
+	var reconnect_timeout: float = _read_float("--reconnect-timeout=", 60.0)
 	var address: String = ConnectionOptionsType.resolve_address(
 		ProtocolConstantsType.DEFAULT_SERVER_ADDRESS,
 	)
@@ -68,6 +73,11 @@ func _ready() -> void:
 				"bot_%04d.ready" % (first_bot_id + offset)
 			)
 		agent.go_file_path = go_file
+		agent.reconnect_signal_path = reconnect_file
+		agent.reconnect_stride = reconnect_stride
+		agent.reconnect_offset = reconnect_offset
+		agent.reconnect_delay_seconds = reconnect_delay
+		agent.reconnect_timeout_seconds = reconnect_timeout
 		add_child(agent)
 		agent.finished.connect(_on_agent_finished)
 		_agents.append(agent)
@@ -100,9 +110,17 @@ func _on_agent_finished(report: Dictionary) -> void:
 func _finish() -> void:
 	_measure_x25519()
 	var connected: int = 0
+	var failed_reconnect: int = 0
 	for report: Dictionary in _reports:
 		if bool(report.get("connected", false)):
 			connected += 1
+		if (
+			bool(report.get("reconnect_attempted", false))
+			and not bool(report.get("reconnect_succeeded", false))
+		):
+			# A bot that lost its connection and did not come back has failed
+			# the run, even when it was in the world before the loss.
+			failed_reconnect += 1
 		_write_report(report)
 	print(
 		"[BOT] Process %d finished: %d bots, %d connected"

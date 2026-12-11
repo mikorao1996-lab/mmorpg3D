@@ -730,6 +730,85 @@ logged in 16 bots of 50 and lost 34 of them with a handshake timeout, so
 the gap is the backend and not the scenario. The pause between the starts
 of the bots stays a good way to fill 50 clients without the burst.
 
+
+### The disconnect and the reconnect under the load
+
+The scenario above keeps every bot connected. The scenario of the reconnect
+adds the case of a broken connection. In the middle of the load phase the
+runner writes the signal file `RECONNECT`, and every second bot of the run
+loses its connection without saying goodbye: the socket stays open and
+silent, so the server has to notice the loss of the connection by itself.
+Half a second later the bot opens a new connection with the same identity
+and the same character, and it plays on.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/run_load_test.ps1 `
+    -BotCount 50 -DatabaseMode postgres -ReconnectBotCount 25
+```
+
+The new parameters are `-ReconnectBotCount` (the number of the bots that
+lose their connection, 0 by default, so a run has no reconnect at all),
+`-ReconnectAtSeconds` (the moment of the signal inside the load phase, the
+middle of the phase by default), `-ReconnectTimeoutSeconds` (60), and
+`-ReconnectDelaySeconds` (0.5).
+
+Every bot compares the state of its character before the disconnect and after
+the reconnect: the gold, the level, the experience, the inventory, the
+equipment, the quests, the zone, and the position. The numbers of the
+reconnect go into the same summary of the run, and the report of every bot
+holds the times of its own reconnect.
+
+#### The measured run
+
+The run below is against the live PostgreSQL 18.1 of the machine: 50 bots,
+25 of them lost their connection in the middle of the load, on Windows with
+28 logical processors and 16 GB of memory.
+
+| Metric | Value |
+|---|---|
+| Bots | 50 |
+| Bots that dropped the connection | 25 |
+| Bots that came back | **25 (100 %)** |
+| Reconnect, median | 10222 ms |
+| Reconnect, p95 | 10769 ms |
+| Reconnect, worst | 11125 ms |
+| Refusals of the server | 0 |
+| State kept | **25 of 25** |
+| Identity kept | **25 of 25** |
+| Rows per character in the database | 1 |
+| Secret of the client matches the database | 25 of 25 |
+| Server CPU, load phase, mean / peak | 39.7 % / 616.6 % |
+| Server memory, peak | 117.5 MB |
+
+The three numbers of the check:
+
+- **The return works.** Every bot that lost its connection came back, and
+  every one of them came back as the same character: the identifier of the
+  character did not change, the secret of the client matches the digest in
+  the database, and the database holds exactly one row for every character.
+- **The state is not lost.** The gold, the level, the experience, the
+  inventory, the equipment, and the quests of the character are the same
+  before the disconnect and after the reconnect. The only difference is the
+  position: the server saves the position of the character at the moment it
+  releases the stale session, and the character does not stop at once while
+  the loss of the connection is still unnoticed (the median is 5.8 units,
+  the maximum is 6.2). The character now stops after 1.5 seconds without
+  input, and before that fix the divergence was 25 units.
+- **The bottleneck is the password.** The reconnect takes about ten seconds,
+  and it is not the transport: the bot opens the new socket in half a
+  second. The time goes into the hash of the password of the account
+  (PBKDF2-HMAC-SHA256, 600 000 iterations) in the worker pool of the
+  server: 25 bots come back at the same moment, and the pool serves them one
+  after the other. The timeout of the transport of the server (5 to 10
+  seconds) and the release of the stale session add the rest.
+
+The same scenario before the fix of this branch (6 bots, the same script)
+shows what was broken: none of the bots came back, every one of them was
+refused with `character_in_use`, and the refusal rotated the secret of the
+character in the database, so the client lost the only secret it had and
+could never come back to its character. The details are in `docs/plan.md`,
+in the section "Актуализация 2026-12-11: disconnect/reconnect под нагрузкой".
+
 ## The release build of the server
 
 The server of the project runs from the source with

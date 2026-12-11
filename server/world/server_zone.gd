@@ -15,6 +15,14 @@ const ZoneSnapshotBuilderType: GDScript = preload("res://server/systems/zone_sna
 const CharacterStateSystemType: GDScript = preload("res://server/systems/character_state_system.gd")
 const MobBehaviorSystemType: GDScript = preload("res://server/systems/mob_behavior_system.gd")
 
+## The time the character may keep the last direction of its owner.
+##
+## The client sends its direction every tenth of a second, so a character
+## that hears nothing for a moment belongs to a client that lost its
+## connection. The character stops then, so it does not run away from its
+## owner while the server waits for the timeout of the transport.
+const INPUT_TIMEOUT_SECONDS: float = 1.5
+
 var zone_id: String
 var _movement_speed: float
 var _player_respawn_seconds: float
@@ -568,6 +576,7 @@ func set_input_direction(peer_id: int, input_direction: Vector2) -> bool:
 	player_state["input"] = (
 		Vector2.ZERO if float(player_state["health"]) <= 0.0 else input_direction
 	)
+	player_state["input_updated_at_ms"] = Time.get_ticks_msec()
 	return true
 
 
@@ -578,6 +587,11 @@ func advance(delta: float) -> bool:
 		for peer_id: int in _players:
 			var player_state: Dictionary = _players[peer_id]
 			if float(player_state["health"]) <= 0.0:
+				player_state["input"] = Vector2.ZERO
+				continue
+			if _is_input_outdated(player_state):
+				# The client of the character is gone, so the character stops
+				# instead of running away from its owner.
 				player_state["input"] = Vector2.ZERO
 				continue
 			player_state["position"] = MovementSimulationType.advance(
@@ -597,6 +611,20 @@ func advance(delta: float) -> bool:
 			_snapshot_accumulator -= _snapshot_interval_seconds
 			snapshot_due = true
 	return snapshot_due
+
+
+## Reports whether the last direction of a character is too old.
+##
+## The client sends its direction every tenth of a second, so a direction
+## that is older than the timeout belongs to a client that is gone.
+func _is_input_outdated(player_state: Dictionary) -> bool:
+	var updated_at_ms: int = int(player_state.get("input_updated_at_ms", 0))
+	if updated_at_ms <= 0:
+		return false
+	return (
+		float(Time.get_ticks_msec() - updated_at_ms) / 1000.0
+		> INPUT_TIMEOUT_SECONDS
+	)
 
 
 func _advance_mob_respawns() -> void:
@@ -687,6 +715,7 @@ func _create_player_state(position: Vector3) -> Dictionary:
 		"position": position,
 		"spawn_position": position,
 		"input": Vector2.ZERO,
+		"input_updated_at_ms": 0,
 		"health": float(initial_definition["max_health"]),
 		"max_health": float(initial_definition["max_health"]),
 		"resource": float(initial_definition["max_resource"]),

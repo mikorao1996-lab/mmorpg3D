@@ -30,6 +30,15 @@ const ServerKeyProviderType: GDScript = preload("res://server/net/server_key_pro
 const PROJECT_LOGGER: GDScript = preload("res://shared/logging/project_logger.gd")
 const CryptoJobsType: GDScript = preload("res://server/crypto/crypto_jobs.gd")
 
+## The time a session may stay silent before the server treats it as gone.
+##
+## The client sends a keepalive every two seconds, so a session that is quiet
+## for a few seconds belongs to a client that lost its connection. The
+## server releases such a session, so a player that comes back after a
+## broken connection enters the world instead of waiting for the timeout of
+## the transport.
+const STALE_SESSION_SECONDS: float = 6.0
+
 ## The kinds of the jobs the listener waits for.
 ##
 ## The job of the key exchange derives the keys of the channel, the job of
@@ -78,6 +87,48 @@ func set_character_service(service: RefCounted) -> void:
 	character_service = service
 	if _crypto_pool != null:
 		character_service.call("set_crypto_pool", _crypto_pool)
+	# The service asks the listener about the sessions of the server, so a
+	# character of a client that is gone can be opened again.
+	character_service.call("set_session_probe", Callable(self, "_probe_stale_session"))
+
+
+## Reports whether the session that holds a character is gone.
+##
+## The client of a session sends a keepalive every two seconds, so a session
+## that is quiet for a few seconds belongs to a client that lost its
+## connection. The server releases such a session and stores the progress of
+## the character, so a player that comes back after a broken connection
+## enters the world with the state of the old session.
+func _probe_stale_session(character_id: String, peer_id: int) -> bool:
+	if character_service == null:
+		return false
+	var owner_id: int = int(character_service.call("session_owner", character_id))
+	if owner_id < 0 or owner_id == peer_id:
+		return false
+	var owner_session: RefCounted = sessions.get(owner_id)
+	if owner_session == null:
+		# The session of the peer is gone, so the claim of the character is
+		# stale and has to go.
+		character_service.call("release_session", character_id)
+		return true
+	var silence_seconds: float = float(
+		Time.get_ticks_msec() - int(owner_session.get("last_activity_ms"))
+	) / 1000.0
+	if silence_seconds < STALE_SESSION_SECONDS:
+		return false
+	PROJECT_LOGGER.log_info(
+		"Peer %d is silent for %.1f s, the session of the character %s is released"
+		% [owner_id, silence_seconds, character_id]
+	)
+	# The world stores the progress of the character before the session is
+	# released, so the new client gets the state of the old session.
+	player_disconnected.emit(owner_id)
+	character_service.call("release_session", character_id)
+	sessions.erase(owner_id)
+	_drop_pending_jobs(owner_id)
+	if peer != null:
+		peer.disconnect_peer(owner_id)
+	return true
 
 
 ## Sets the service that owns the logins of the players.
@@ -398,6 +449,7 @@ func handle_hello(session: RefCounted, peer_id: int, payload: Dictionary) -> voi
 		str(character_token_value),
 		requested_name,
 		str(password_value),
+		peer_id,
 	)
 	if bool(started.get("pending", false)):
 		# The hash of the password runs in a thread of the pool, and the
@@ -883,6 +935,7 @@ func handle_character_select(session: RefCounted, peer_id: int, payload: Diction
 		str(character_id_value),
 		str(character_token_value),
 		str(session.account_login),
+		peer_id,
 	)
 	if not bool(result.get("ok", false)):
 		session.send(
@@ -1064,8 +1117,11 @@ func _open_character_session(
 				"ok": false,
 				"reason": str(claim_result.get("reason", "character_in_use")),
 			}
-	session.authenticated = true
+	# The identifier of the character belongs to the session before the
+	# session is opened, so the claim of the character is released even when
+	# the session fails to open.
 	session.character_id = character_id
+	session.authenticated = true
 	if not character_name.is_empty():
 		session.player_name = character_name
 	PROJECT_LOGGER.log_info(
@@ -1220,8 +1276,11 @@ func _on_peer_disconnected(peer_id: int) -> void:
 		# released, so a new client cannot write over a character that is
 		# still being saved.
 		player_disconnected.emit(peer_id)
-		if character_service != null and not str(session.character_id).is_empty():
-			character_service.call("release_session", str(session.character_id))
+	# The claim of the character is released even when the session was not
+	# opened, so a character of a client that left in the middle of the
+	# handshake does not stay locked.
+	if character_service != null and not str(session.character_id).is_empty():
+		character_service.call("release_session", str(session.character_id))
 	sessions.erase(peer_id)
 	_drop_pending_jobs(peer_id)
 

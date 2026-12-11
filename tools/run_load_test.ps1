@@ -65,6 +65,22 @@ the first Godot 4.7 executable that the script finds.
 The directory of the run. The default is logs/load_test/<date and time>
 inside the project.
 
+.PARAMETER ReconnectBotCount
+The number of the bots that lose their connection in the middle of the run
+and come back. The default is 0, so the run has no reconnect at all.
+
+.PARAMETER ReconnectAtSeconds
+The time of the load phase when the bots lose their connection. The default
+is -1, so the signal goes in the middle of the load phase.
+
+.PARAMETER ReconnectTimeoutSeconds
+The time a bot waits for its new session before it gives up. The default is
+60 seconds.
+
+.PARAMETER ReconnectDelaySeconds
+The time between the loss of the connection and the new connection of a bot.
+The default is 0.5 seconds.
+
 .EXAMPLE
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/run_load_test.ps1 -BotCount 50
 #>
@@ -80,7 +96,11 @@ param(
     [ValidateSet("auto", "native", "gdscript")]
     [string]$CryptoMode = "auto",
     [string]$GodotPath = "",
-    [string]$OutputDirectory = ""
+    [string]$OutputDirectory = "",
+    [int]$ReconnectBotCount = 0,
+    [int]$ReconnectAtSeconds = -1,
+    [int]$ReconnectTimeoutSeconds = 60,
+    [double]$ReconnectDelaySeconds = 0.5
 )
 
 $ErrorActionPreference = "Stop"
@@ -102,6 +122,7 @@ New-Item -ItemType Directory -Force -Path $reportDirectory | Out-Null
 New-Item -ItemType Directory -Force -Path $botLogDirectory | Out-Null
 New-Item -ItemType Directory -Force -Path $readyDirectory | Out-Null
 $goFile = Join-Path $OutputDirectory "GO"
+$reconnectFile = Join-Path $OutputDirectory "RECONNECT"
 $serverLog = Join-Path $OutputDirectory "server.log"
 $serverStdout = Join-Path $OutputDirectory "server_stdout.log"
 $metricsFile = Join-Path $OutputDirectory "server_metrics.csv"
@@ -207,7 +228,22 @@ $serverScript = Join-Path $projectPath "tools\run_server.ps1"
 $serverProcess = $null
 $serverEngineProcessId = 0
 
+# The bots that take part in the check of the reconnect are the bots
+# whose number fits the step, so the runner chooses how many bots of the run
+# lose their connection.
+$reconnectStride = 0
+if ($ReconnectBotCount -gt 0) {
+    $reconnectStride = [math]::Max(1, [int][math]::Ceiling($BotCount / $ReconnectBotCount))
+}
+$reconnectAtSeconds = $ReconnectAtSeconds
+if ($reconnectAtSeconds -lt 0) {
+    $reconnectAtSeconds = [int][math]::Max(1, [math]::Floor($DurationSeconds / 2))
+}
+
 Write-Host ("Load test: {0} bots, server {1}:{2}, database {3}, crypto {4}" -f $BotCount, $Address, $Port, $DatabaseMode, $CryptoMode)
+if ($reconnectStride -gt 0) {
+    Write-Host ("Reconnect: every {0} bot drops its connection at {1} s of the load" -f $reconnectStride, $reconnectAtSeconds)
+}
 Write-Host "Godot:  $godotExecutable"
 Write-Host "Output: $OutputDirectory"
 
@@ -262,7 +298,7 @@ $botProcesses = @()
 $botLaunchTimes = @()
 
 for ($botId = 0; $botId -lt $BotCount; $botId++) {
-    $botArguments = '--headless --path "{0}" --scene res://tests/bots/load_bot.tscn -- --bot-id={1} --bot-count=1 --run-id="{2}" --duration={3} --connect-timeout={4} --report-dir="{5}" --ready-dir="{6}" --go-file="{7}" --server-address={8} --server-port={9}' -f $projectPath, $botId, $runId, $DurationSeconds, $ConnectTimeoutSeconds, $reportDirectory, $readyDirectory, $goFile, $Address, $Port
+    $botArguments = '--headless --path "{0}" --scene res://tests/bots/load_bot.tscn -- --bot-id={1} --bot-count=1 --run-id="{2}" --duration={3} --connect-timeout={4} --report-dir="{5}" --ready-dir="{6}" --go-file="{7}" --server-address={8} --server-port={9} --reconnect-file="{10}" --reconnect-stride={11} --reconnect-offset=0 --reconnect-delay={12} --reconnect-timeout={13}' -f $projectPath, $botId, $runId, $DurationSeconds, $ConnectTimeoutSeconds, $reportDirectory, $readyDirectory, $goFile, $Address, $Port, $reconnectFile, $reconnectStride, $ReconnectDelaySeconds, $ReconnectTimeoutSeconds
     $botStdout = Join-Path $botLogDirectory ("bot_{0:d4}.out.log" -f $botId)
     $botStderr = Join-Path $botLogDirectory ("bot_{0:d4}.err.log" -f $botId)
     $botProcess = Start-Process -FilePath $godotExecutable -ArgumentList $botArguments -PassThru -WindowStyle Hidden -RedirectStandardOutput $botStdout -RedirectStandardError $botStderr
@@ -349,6 +385,14 @@ while ($true) {
     }
     if ($alive -eq 0) {
         break
+    }
+    # The signal of the reconnect goes in the middle of the load phase, so
+    # the bots that lose their connection do it under the load of the run.
+    if ($reconnectStride -gt 0 -and -not (Test-Path $reconnectFile)) {
+        if (((Get-Date) - $loadStart).TotalSeconds -ge $reconnectAtSeconds) {
+            Set-Content -Path $reconnectFile -Value (Get-Date).ToString("o") -Encoding UTF8
+            Write-Host ("Reconnect: the signal went at {0} s of the load" -f [math]::Round(((Get-Date) - $loadStart).TotalSeconds, 1))
+        }
     }
     Start-Sleep -Seconds 1
 }
@@ -536,6 +580,29 @@ foreach ($sample in $ccuSamples) {
     Add-Content -Path (Join-Path $OutputDirectory "ccu_timeline.csv") -Value ("{0},{1}" -f $sample.t_seconds, $sample.ccu) -Encoding UTF8
 }
 
+# The numbers of the reconnect: the bots that lost their connection in
+# the middle of the load and came back.
+$reconnectReports = @($connectedReports | Where-Object { $_.reconnect_attempted })
+$reconnectSucceeded = @($reconnectReports | Where-Object { $_.reconnect_succeeded })
+$reconnectTimes = @($reconnectSucceeded | ForEach-Object { [double]$_.reconnect_ms })
+$reconnectConnectTimes = @($reconnectSucceeded | ForEach-Object { [double]$_.reconnect_connect_ms })
+$reconnectRejections = 0
+$reconnectStateMatched = 0
+$reconnectIdentityStable = 0
+foreach ($report in $reconnectReports) {
+    $reconnectRejections += [int]$report.reconnect_rejections
+    if ($report.reconnect_succeeded) {
+        # Only a bot that came back has a state to compare.
+        if ($report.reconnect_state_matched) {
+            $reconnectStateMatched += 1
+        }
+        if ($report.reconnect_identity_stable) {
+            $reconnectIdentityStable += 1
+        }
+    }
+}
+$reconnectFailed = $reconnectReports.Count - $reconnectSucceeded.Count
+
 $summary = [ordered]@{
     run_id = $runId
     started_at = $botLaunchTimes[0].ToString("o")
@@ -585,6 +652,19 @@ $summary = [ordered]@{
     server_rejected_packets = $rejectedPacketCount
     server_authenticated_sessions = $authenticatedCount
     server_sessions_left = $leftCount
+    reconnect_bots = $reconnectReports.Count
+    reconnect_succeeded = $reconnectSucceeded.Count
+    reconnect_failed = $reconnectFailed
+    reconnect_success_percent = if ($reconnectReports.Count -gt 0) {
+        [math]::Round(($reconnectSucceeded.Count / $reconnectReports.Count) * 100.0, 1)
+    } else { 0 }
+    reconnect_ms_median = [math]::Round((Get-Percentile $reconnectTimes 50), 0)
+    reconnect_ms_p95 = [math]::Round((Get-Percentile $reconnectTimes 95), 0)
+    reconnect_ms_max = [math]::Round((Get-Percentile $reconnectTimes 100), 0)
+    reconnect_connect_ms_median = [math]::Round((Get-Percentile $reconnectConnectTimes 50), 0)
+    reconnect_rejections_total = $reconnectRejections
+    reconnect_state_matched = $reconnectStateMatched
+    reconnect_identity_stable = $reconnectIdentityStable
 }
 $summary | ConvertTo-Json -Depth 5 | Set-Content -Path $summaryJsonFile -Encoding UTF8
 
@@ -619,6 +699,15 @@ $table += "| Server CPU, load phase, peak | $([math]::Round((Get-Percentile $cpu
 $table += "| Server memory, peak | $peakMemory MB |"
 $table += "| Rate limit events | $rateLimitCount |"
 $table += "| Handshake timeouts | $handshakeTimeoutCount |"
+$table += "| Bots that dropped the connection | $($reconnectReports.Count) |"
+$table += "| Bots that came back | $($reconnectSucceeded.Count) |"
+$table += "| Reconnect, success rate | $(if ($reconnectReports.Count -gt 0) { [math]::Round(($reconnectSucceeded.Count / $reconnectReports.Count) * 100.0, 1) } else { 0 }) % |"
+$table += "| Reconnect, median | $([math]::Round((Get-Percentile $reconnectTimes 50), 0)) ms |"
+$table += "| Reconnect, p95 | $([math]::Round((Get-Percentile $reconnectTimes 95), 0)) ms |"
+$table += "| Reconnect, worst | $([math]::Round((Get-Percentile $reconnectTimes 100), 0)) ms |"
+$table += "| Reconnect, refusals of the server | $reconnectRejections |"
+$table += "| Reconnect, state kept | $reconnectStateMatched of $($reconnectSucceeded.Count) |"
+$table += "| Reconnect, identity kept | $reconnectIdentityStable of $($reconnectSucceeded.Count) |"
 
 $summaryLines = @()
 $summaryLines += "# Load test $runId"
