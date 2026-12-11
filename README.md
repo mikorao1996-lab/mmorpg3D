@@ -519,7 +519,7 @@ rejection, plus independent execution of the heavy strike while slash is on
 cooldown, an equipment request for an item the player does not own, and two
 item-use rejections (a non-consumable and an item that is not carried).
 
-The second integration scene loads the production client scene against an
+The integration scene of the client interface loads the production client scene against an
 in-process server and verifies that a snapshot reaches the inventory panel:
 six gear slots, the granted loot stacks, and a consumable use request that the
 server rejects while the player is at full health. It also checks that the
@@ -527,66 +527,66 @@ interface and the world do not fight over the input: the wheel of the mouse
 over the panel scrolls the list and does not move the camera, over the world
 it zooms the camera, and the escape key closes the open window.
 
-The third integration scene walks the full quest cycle against the production
+The integration scene of the quest walks the full quest cycle against the production
 client scene: talk to the NPC, accept the quest, defeat the target mob, and
 hand the quest in. It checks that the dialogue panel lists the NPC quests, that
 the quest tracker reports the progress, and that the hand-in grants the reward
 exactly once.
 
-The fourth integration scene walks the full trade cycle against the production
+The integration scene of the trade walks the full trade cycle against the production
 client scene: talk to the vendor, buy an item with the gold of the player,
 equip it, and see the stat bonus. It then forges a trade request against an
 NPC that does not trade and checks that the server rejects it and leaves the
 balance untouched.
 
-The fifth integration scene starts two production client scenes against one
+The integration scene of the chat starts two production client scenes against one
 in-process server and walks the social loop: a zone message reaches the other
 player, an invitation creates a party, a party message reaches the members,
 and a party message no longer reaches the player that left the party.
 
-The sixth integration scene checks the landscape and the interface against the
+The integration scene of the landscape checks the landscape and the interface against the
 production client scene: the terrain and the props are built, the flat ground
 of the scene is replaced, the nameplate of a player shows the level and the
 bars, and the inventory and the chat panel can be hidden and shown again.
 
-The seventh integration scene walks the content of the hub with two real
+The integration scene of the hub walks the content of the hub with two real
 clients against an in-process server. The positions of the NPCs and of the
 mobs are taken from the registries as they are: the first client walks to the
 quest giver, accepts a quest, completes it, hands it in, defeats a slime of
 the glade, picks up its loot, and buys a potion from the vendor, while the
 second client writes into the zone chat and joins the party.
 
-The eighth integration scene plays the life of a persisted character: the
+The integration scene of the persistence plays the life of a persisted character: the
 client receives its identity, defeats a slime, picks up the loot, and leaves.
 The server stores the progress. The client then comes back with the same
 identity and finds its level, experience, gold, and inventory where it left
 them, while a client with a foreign secret is rejected.
 
-The ninth integration scene walks the behavior of the mobs: a mob patrols its
+The integration scene of the mobs walks the behavior of the mobs: a mob patrols its
 route, notices a player inside of its aggro range, chases and attacks that
 player, comes back when the player escapes, and dies and respawns after the
 configured time. The scene checks the leash of the mob as well: a mob that was
 pulled far from its home returns to its route.
 
-The tenth integration scene checks the content of a zone against the
+The integration scene of the zone checks the content of a zone against the
 registries: the mobs and the NPCs of the zone stand where the registries say,
 and a player can walk into the dungeon of the zone.
 
-The eleventh integration scene checks the keepalive of the connection: the
+The integration scene of the keepalive checks the keepalive of the connection: the
 client sends the keepalive packets of the protocol and the server keeps the
 session open.
 
-The twelfth integration scene checks the authentication against the live
+The integration scene of the authentication checks the authentication against the live
 database of the machine: the handshake of a registered account, the rejection
 of a wrong password, the rejection of a foreign identity, and the rejection
 of an unprotected or replayed packet.
 
-The thirteenth integration scene walks the account of a player against the
+The integration scene of the account walks the account of a player against the
 production client scene: the registration of a login, the refusal of a wrong
 password, the characters of the account, and the return to the character with
 the saved secret.
 
-The fourteenth integration scene checks the screens of the account themselves:
+The integration scene of the account screens checks the screens of the account themselves:
 the screen of the sign-in opens before the characters, the registration opens
 the screen of the characters, the player signs out and comes back, and the
 screens close when the player walks into the world. It checks the list of the
@@ -594,7 +594,7 @@ languages of the sign-in screen as well: the list shows the language of the
 interface, the choice of another language reads the texts of the screen again
 in that language, and the language of the interface comes back afterwards.
 
-The fifteenth integration scene checks the disconnect and the reconnect of a
+The integration scene of the reconnect checks the disconnect and the reconnect of a
 character: the client takes a quest, defeats a mob, picks up the loot and
 equips it, then a second client with the same secret is refused with
 `character_in_use` and the secret of the character in the database stays the
