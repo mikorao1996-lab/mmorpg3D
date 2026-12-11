@@ -789,9 +789,11 @@ The three numbers of the check:
 - **The state is not lost.** The gold, the level, the experience, the
   inventory, the equipment, and the quests of the character are the same
   before the disconnect and after the reconnect. The only difference is the
-  position: the server keeps the last direction of the character until it
-  notices the loss of the connection, so the character walks a few steps
-  further (the median is 5.8 units, the maximum is 6.2).
+  position: the server saves the position of the character at the moment it
+  releases the stale session, and the character does not stop at once while
+  the loss of the connection is still unnoticed (the median is 5.8 units,
+  the maximum is 6.2). The character now stops after 1.5 seconds without
+  input, and before that fix the divergence was 25 units.
 - **The bottleneck is the password.** The reconnect takes about ten seconds,
   and it is not the transport: the bot opens the new socket in half a
   second. The time goes into the hash of the password of the account
